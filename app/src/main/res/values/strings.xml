@@ -16,8 +16,6 @@
     <string name="pref_custom_icons_desc">Replace the default icons of some system apps with Material-style custom icons</string>
     <string name="pref_custom_icons_master">Use custom icons</string>
     <string name="pref_coming_soon">Will be implemented in the next release</string>
-    <string name="btn_restart_systemui">Apply changes and restart SystemUI</string>
-    <string name="msg_saved">Applies all pending changes that require a restart of the system interface. SystemUI will be restarted — the screen may briefly go black or the interface may temporarily disappear, then return to normal.</string>
     <string name="channel_icon_enabled">Custom icon</string>
     <string name="channel_icon_file">Main icon</string>
     <string name="channel_icon_file_shade">Notification shade icon</string>

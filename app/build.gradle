@@ -13,8 +13,8 @@ android {
         minSdk 26
         //noinspection OldTargetApi
         targetSdk 34
-        versionCode 170000
-        versionName "17.0"
+        versionCode 170100
+        versionName "17.1"
     }
 
     kotlin {
@@ -67,7 +67,7 @@ android {
 
 dependencies {
 
-    compileOnly libs.xposed.api
+    compileOnly libs.libxposed.api
 
     implementation libs.ktx
 

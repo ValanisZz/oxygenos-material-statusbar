@@ -27,16 +27,16 @@ The stock firmware replaces each notification's monochrome small icon with the c
 ## Requirements
 
 - OxygenOS 16, ColorOS 16 or ColorOS 17
-- LSPosed or a compatible fork, Xposed API 93+
+- LSPosed or a compatible fork that supports the modern Xposed API (libxposed API 101+)
 
 ## Installation
 
 1. Download the APK from [Releases](https://github.com/ValanisZz/oxygenos-material-statusbar/releases) and install it.
-2. Enable the module in LSPosed and keep the recommended scope:
+2. Enable the module in LSPosed. The scope is fixed by the module and selected automatically:
 
    | Package | Why |
    |---|---|
-   | `android` | Stops the system from replacing the small icon |
+   | System Framework (`system`) | Stops the system from replacing the small icon |
    | `com.android.systemui` | Status bar, notification shade, AOD |
    | `com.oplus.aod` | AOD when it runs as a separate process |
    | `com.android.settings` | Module settings screen |
@@ -59,14 +59,11 @@ Open **Settings -> Material icons** (right below *Notifications & quick settings
 | Custom icons for notification categories | Off | Adds an icon picker to every app's notification category screen |
 | Custom icons for system apps | On | Built-in Material icons, with per-app and per-category switches |
 
-Use **Apply changes and restart SystemUI** on the same screen to apply.
-
 ### Custom icon for a notification category
 
 1. Turn on **Custom icons for notification categories**.
 2. Open the app's notification settings and pick a category.
 3. In the **Icon** section, enable **Custom icon** and choose a file for the main icon. Optionally set separate icons for the notification shade and AOD.
-4. Restart SystemUI from the module settings.
 
 Supported files: Android Vector Drawable (`.xml`) and SVG. **Reset** returns the category to its default icon.
 
@@ -103,7 +100,7 @@ OxygenOSMaterialIcons hooks[systemui] sdk=... build=...: failed=0/N +hook, +hook
 A hook marked with `-` was not found on your firmware; include this line when reporting a problem.
 
 ```bash
-adb logcat -s OxygenOSMaterialIcons:V XposedBridge:V
+adb logcat -s OxygenOSMaterialIcons:V
 ```
 
 To log which icon each notification received and why:

@@ -1,7 +1,7 @@
 package ru.valanis.oneplus.hook.settings
 
 import android.content.Context
-import de.robv.android.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
 import kotlin.math.max
 
 object PreferenceHelper {

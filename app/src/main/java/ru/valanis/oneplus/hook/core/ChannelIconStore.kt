@@ -3,7 +3,7 @@ package ru.valanis.oneplus.hook.core
 import android.content.ContentResolver
 import android.database.ContentObserver
 import android.net.Uri
-import de.robv.android.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedBridge
 import org.json.JSONObject
 import ru.valanis.oneplus.statusbar.material.IconProvider
 import java.util.concurrent.ConcurrentHashMap

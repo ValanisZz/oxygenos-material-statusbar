@@ -14,10 +14,10 @@ import androidx.core.graphics.drawable.toDrawable
 import dalvik.system.BaseDexClassLoader
 import dalvik.system.DexClassLoader
 import android.util.Log
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import ru.valanis.oneplus.hook.xposed.XC_MethodHook
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 import ru.valanis.oneplus.hook.HookStatus
 import ru.valanis.oneplus.hook.core.IconUtils
 import ru.valanis.oneplus.hook.core.IconUtils.toBitmap
@@ -92,12 +92,8 @@ object AodHook {
         }
     }
 
-    private fun originalSmallIcon(notification: Notification): Icon? {
-        val saved = try {
-            notification.extras?.getParcelable(IconUtils.EXTRAS_ORIGINAL_ICON) as? Icon
-        } catch (_: Throwable) { null }
-        return saved ?: notification.smallIcon
-    }
+    private fun originalSmallIcon(notification: Notification): Icon? =
+        StatusBarHook.savedSmallIcon(notification) ?: notification.smallIcon
 
     /** Icon shown on AOD for one notification: category icon, author icon or the app's own. */
     private fun resolveAodIcon(pkg: String, notification: Notification): Icon? {
@@ -345,7 +341,7 @@ object AodHook {
     //  SystemUI-side AOD hooks
     // ═══════════════════════════════════════════════
 
-    fun hookSystemUIAod(lpparam: XC_LoadPackage.LoadPackageParam) {
+    fun hookSystemUIAod(lpparam: LoadPackageParam) {
         hookAodCurvedDisplaySmallIcon(lpparam)
         hookAodNotificationLayoutSmallIcon(lpparam)
         hookAodNotificationListenerGetActiveNotifications(lpparam)
@@ -355,9 +351,9 @@ object AodHook {
     //  com.oplus.aod process hooks
     // ═══════════════════════════════════════════════
 
-    fun hookAodProcess(lpparam: XC_LoadPackage.LoadPackageParam) {
+    fun hookAodProcess(lpparam: LoadPackageParam) {
         Log.i(TAG, "hookAodProcess: pid=${android.os.Process.myPid()} pkg=${lpparam.packageName}")
-        // Normally installed from initZygote already; this is the fallback
+        // Normally installed from onModuleLoaded already; this is the fallback
         HookStatus.run("aod OplusFeatureConfigManager.hasFeature") { hookDisableRamlessFeature() }
         hookUIEngineManagerInit(lpparam)
     }
@@ -366,7 +362,7 @@ object AodHook {
     //  Private implementation
     // ═══════════════════════════════════════════════
 
-    private fun hookAodNotificationLayoutSmallIcon(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookAodNotificationLayoutSmallIcon(lpparam: LoadPackageParam) {
         HookStatus.run("AOD NotificationLayout.onReceiveNotification") {
             val layoutClass = XposedHelpers.findClass(
                 "com.oplus.systemui.aod.aodclock.off.notification.NotificationLayout",
@@ -386,7 +382,7 @@ object AodHook {
         }
     }
 
-    private fun hookAodCurvedDisplaySmallIcon(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookAodCurvedDisplaySmallIcon(lpparam: LoadPackageParam) {
         // CurvedDisplayManager posts ShowCurvedNotification (a Runnable) to a Handler.
         // When run() fires, mNotification holds the SBN to display on the curved edge.
         HookStatus.run("AOD CurvedDisplayManager.ShowCurvedNotification.run") {
@@ -427,7 +423,7 @@ object AodHook {
      * The AOD listener's complete active list: makes sure every notification on it has been
      * seen (category icon patched in) and drops tracked icons of notifications no longer on it.
      */
-    private fun hookAodNotificationListenerGetActiveNotifications(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookAodNotificationListenerGetActiveNotifications(lpparam: LoadPackageParam) {
         HookStatus.run("AOD AodNotificationListenerService.getActiveNotifications") {
             val serviceClass = XposedHelpers.findClass(
                 "com.oplus.systemui.aod.common.AodNotificationListenerService",
@@ -446,7 +442,7 @@ object AodHook {
         }
     }
 
-    private fun hookUIEngineManagerInit(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookUIEngineManagerInit(lpparam: LoadPackageParam) {
         try {
             val uiemClass = XposedHelpers.findClass(
                 "com.oplus.aod.uiengine.UIEngineManager",

@@ -16,8 +16,6 @@
     <string name="pref_custom_icons_desc">Замена стандартных значков некоторых системных приложений на авторские иконки в стиле Material</string>
     <string name="pref_custom_icons_master">Использовать авторские иконки</string>
     <string name="pref_coming_soon">Будет реализовано в следующей версии</string>
-    <string name="btn_restart_systemui">Применить изменения и перезапустить SystemUI</string>
-    <string name="msg_saved">Применить все ранее сделанные изменения, требующие перезагрузки оболочки системы. SystemUI будет перезапущен — экран на мгновение погаснет или интерфейс временно пропадёт, затем восстановится в обычном режиме.</string>
     <string name="channel_icon_enabled">Пользовательская иконка</string>
     <string name="channel_icon_file">Основная иконка</string>
     <string name="channel_icon_file_shade">Иконка в шторке уведомлений</string>

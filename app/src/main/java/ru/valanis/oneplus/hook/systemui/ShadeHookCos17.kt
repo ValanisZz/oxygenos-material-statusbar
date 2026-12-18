@@ -3,10 +3,10 @@ package ru.valanis.oneplus.hook.systemui
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.service.notification.StatusBarNotification
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import ru.valanis.oneplus.hook.xposed.XC_MethodHook
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 import ru.valanis.oneplus.hook.core.ChannelIconStore
 import ru.valanis.oneplus.hook.core.IconUtils
 import ru.valanis.oneplus.hook.core.PreferenceUtils
@@ -40,11 +40,16 @@ object ShadeHookCos17 {
 
     /** What the module shows for this provider's notification, or null to leave it stock. */
     private fun target(provider: Any): Target? {
+        if (!PreferenceUtils.isShadeEnabled() && !PreferenceUtils.isNotificationCategoryIconsEnabled()) return null
+        val sbn = XposedHelpers.getObjectField(provider, "\$sbn") as? StatusBarNotification ?: return null
+        val context = XposedHelpers.getObjectField(provider, "\$context") as? Context ?: return null
+        return target(sbn, context)
+    }
+
+    private fun target(sbn: StatusBarNotification, context: Context): Target? {
         val shadeEnabled = PreferenceUtils.isShadeEnabled()
         val categoryEnabled = PreferenceUtils.isNotificationCategoryIconsEnabled()
         if (!shadeEnabled && !categoryEnabled) return null
-        val sbn = XposedHelpers.getObjectField(provider, "\$sbn") as? StatusBarNotification ?: return null
-        val context = XposedHelpers.getObjectField(provider, "\$context") as? Context ?: return null
         val pkg = sbn.packageName ?: return null
         val channelId = try { AodHook.noteNotification(sbn)?.channelId } catch (_: Throwable) { null } ?: ""
         val channelPath =
@@ -57,7 +62,7 @@ object ShadeHookCos17 {
         return Target(pkg, context, channelPath, tinted)
     }
 
-    fun hook(lpparam: XC_LoadPackage.LoadPackageParam) {
+    fun hook(lpparam: LoadPackageParam) {
         val providerClass = XposedHelpers.findClass(PROVIDER, lpparam.classLoader)
 
         val typeHooks = XposedBridge.hookAllMethods(providerClass, "getIconType", object : XC_MethodHook() {
@@ -83,5 +88,36 @@ object ShadeHookCos17 {
             }
         })
         if (iconHooks.isEmpty()) throw NoSuchMethodError("getLauncherIcon")
+    }
+
+    /**
+     * ColorOS 17.0.2+: after binding, the header (and the collapsed-group icon) asks
+     * SharedIconManager for its icon on a coroutine and sets whatever comes back: the stock
+     * small icon, loaded from the notification. That overwrote the module's icon a moment later,
+     * in the collapsed row in particular. Answering with the module's icon keeps it in place.
+     */
+    fun hookSharedNotificationIcon(managerClass: Class<*>) {
+        val getSbn = XposedHelpers.findClass(
+            "com.android.systemui.statusbar.notification.collection.NotificationEntry",
+            managerClass.classLoader
+        ).getDeclaredMethod("getSbn").apply { isAccessible = true }
+        val hooked = XposedBridge.hookAllMethods(managerClass, "getSharedNotificationIcon", object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                try {
+                    val entry = param.args.getOrNull(0) ?: return
+                    val sbn = getSbn.invoke(entry) as? StatusBarNotification ?: return
+                    val context = XposedHelpers.getObjectField(param.thisObject, "context") as? Context ?: return
+                    val t = target(sbn, context) ?: return
+                    val channelIcon = t.channelPath?.let { IconUtils.loadDrawableFromXmlPath(it, context) }
+                    // A suspend function may return its value right away instead of suspending
+                    param.result = when {
+                        // Stock look: the header tints it like its neighbours
+                        t.tinted -> channelIcon ?: return
+                        else -> ShadeHook.noTint(channelIcon ?: ShadeHook.getCachedAppIcon(t.pkg, context))
+                    }
+                } catch (_: Throwable) {}
+            }
+        })
+        if (hooked.isEmpty()) throw NoSuchMethodError("getSharedNotificationIcon")
     }
 }

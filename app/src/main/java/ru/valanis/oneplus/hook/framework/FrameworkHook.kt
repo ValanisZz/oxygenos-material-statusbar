@@ -5,10 +5,10 @@ import android.app.Notification
 import android.graphics.drawable.Icon
 import android.os.SystemClock
 import android.util.Log
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import ru.valanis.oneplus.hook.xposed.XC_MethodHook
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 import ru.valanis.oneplus.hook.HookStatus
 import ru.valanis.oneplus.hook.core.IconUtils
 import ru.valanis.oneplus.hook.core.PreferenceUtils
@@ -29,7 +29,7 @@ object FrameworkHook {
     private val dedupEntries = ConcurrentHashMap<String, DedupEntry>()
     private val droppedTotal = AtomicLong(0)
 
-    fun hook(lpparam: XC_LoadPackage.LoadPackageParam) {
+    fun hook(lpparam: LoadPackageParam) {
         HookStatus.run("OplusNotificationFixHelper.fixSmallIcon") {
             val helperClass = XposedHelpers.findClass(
                 "com.android.server.notification.OplusNotificationFixHelper",
@@ -75,7 +75,7 @@ object FrameworkHook {
     // Diagnostics: logs every evaluation, skip reason, pass and drop to the LSPosed log
     private const val DEBUG_DEDUP = false
 
-    private fun hookNotificationDedup(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookNotificationDedup(lpparam: LoadPackageParam) {
         val nmsClass = XposedHelpers.findClass(
             "com.android.server.notification.NotificationManagerService",
             lpparam.classLoader

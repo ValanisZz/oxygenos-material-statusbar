@@ -14,8 +14,8 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.app.NotificationManager
 import android.widget.Toast
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
 import ru.valanis.oneplus.hook.core.ChannelIconStore
 import ru.valanis.oneplus.hook.core.PreferenceUtils
 import ru.valanis.oneplus.statusbar.material.ChannelIconJsonWriter

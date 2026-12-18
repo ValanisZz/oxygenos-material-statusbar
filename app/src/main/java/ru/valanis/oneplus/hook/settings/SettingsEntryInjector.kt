@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.os.Bundle
-import de.robv.android.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
 import ru.valanis.oneplus.hook.core.PreferenceUtils
 import ru.valanis.oneplus.statusbar.material.R
 import java.lang.reflect.Proxy

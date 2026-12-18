@@ -3,8 +3,7 @@ package ru.valanis.oneplus.hook.core
 import android.content.ContentResolver
 import android.content.Context
 import android.provider.Settings
-import de.robv.android.xposed.XSharedPreferences
-import de.robv.android.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedBridge
 import ru.valanis.oneplus.statusbar.material.settings.ModulePreferences
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -60,12 +59,6 @@ object PreferenceUtils {
         java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "OxygenMaterialPrefs").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
         }
-    }
-
-    private val xspFallback: XSharedPreferences? by lazy {
-        try {
-            XSharedPreferences(MODULE_PKG, ModulePreferences.PREF_FILE).also { it.makeWorldReadable() }
-        } catch (_: Throwable) { null }
     }
 
     private val boolRegex = Regex("""<boolean name="([^"]+)" value="([^"]+)"""")
@@ -136,7 +129,7 @@ object PreferenceUtils {
          * Раньше при любом непустом Settings.Global делали return и **не читали** XML модуля.
          * В Global часто есть только часть ключей → остальные брали default (у категорийных иконок false)
          * и инъекция в `com.oplus.notificationmanager` **молча не работала**.
-         * Сейчас: база из файла/XSP, поверх — оверлей Global.
+         * Сейчас: база из файла, поверх — оверлей Global.
          */
         val merged = ConcurrentHashMap<String, Boolean>()
         val modMs = try { File(PREFS_PATH).lastModified() } catch (_: Throwable) { 0L }
@@ -160,16 +153,13 @@ object PreferenceUtils {
                 @Suppress("DEPRECATION")
                 tryLoadFromFileInto(LEGACY_PREFS_PATH, merged)
             }
-            if (merged.isEmpty()) {
-                tryLoadFromXspInto(merged)
-            }
             if (merged.isNotEmpty()) fileSnapshot = HashMap(merged)
         }
         mergeSettingsGlobalInto(merged)
         if (merged.isNotEmpty()) {
             if (!loggedOnce) {
                 loggedOnce = true
-                XposedBridge.log("$TAG Prefs merged (file/XSP + Global overlay): $merged")
+                XposedBridge.log("$TAG Prefs merged (file + Global overlay): $merged")
             }
             if (merged != cached) {
                 cached = merged
@@ -182,7 +172,7 @@ object PreferenceUtils {
         if (resolver != null) loaded = true else dirty = true
     }
 
-    /** Только Global — если файла/XSP нет (редко). */
+    /** Только Global — если файла нет (редко). */
     private fun tryLoadFromSettingsGlobalOnly(): Boolean {
         val resolver = systemResolver() ?: return false
         try {
@@ -254,19 +244,6 @@ object PreferenceUtils {
             xml.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             null
-        }
-    }
-
-    private fun tryLoadFromXspInto(target: ConcurrentHashMap<String, Boolean>) {
-        try {
-            val xsp = xspFallback ?: return
-            xsp.reload()
-            if (xsp.all.isEmpty()) return
-            for ((key, value) in xsp.all) {
-                if (value is Boolean) target[key] = value
-            }
-        } catch (t: Throwable) {
-            if (!loggedOnce) XposedBridge.log("$TAG Prefs XSP error: ${t.message}")
         }
     }
 

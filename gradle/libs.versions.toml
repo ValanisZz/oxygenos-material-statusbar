@@ -1,7 +1,7 @@
 [versions]
-xposedApi = "82"
+libxposedApi = "102.0.0"
 ktx = "1.18.0"
 
 [libraries]
 ktx = { module = "androidx.core:core-ktx", version.ref = "ktx" }
-xposed-api = { module = "de.robv.android.xposed:api", version.ref = "xposedApi" }
+libxposed-api = { module = "io.github.libxposed:api", version.ref = "libxposedApi" }

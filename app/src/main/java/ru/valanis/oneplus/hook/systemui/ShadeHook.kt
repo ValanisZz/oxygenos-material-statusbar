@@ -5,10 +5,10 @@ import android.app.Notification
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.widget.ImageView
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import ru.valanis.oneplus.hook.xposed.XC_MethodHook
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 import ru.valanis.oneplus.hook.HookStatus
 import ru.valanis.oneplus.hook.core.ChannelIconStore
 import ru.valanis.oneplus.hook.core.IconUtils
@@ -71,6 +71,20 @@ object ShadeHook {
         return res.getColor(bgId, theme) to res.getColor(fgId, theme)
     }
 
+    /**
+     * Whether the launcher repaints icons in the themed (single color) style, by the same test
+     * the ColorOS launcher uses (IconThemedUtil.isIconThemedEnable): system icon style
+     * "custom" (theme 3) while no third-party theme is applied. Null when the system does not
+     * report its icon config.
+     */
+    private fun launcherThemedIcons(context: android.content.Context): Boolean? = try {
+        val extra = XposedHelpers.getObjectField(context.resources.configuration, "mOplusExtraConfiguration")
+        val uxIconConfig = XposedHelpers.getObjectField(extra, "mUxIconConfig") as Long
+        val themeChangedFlags = XposedHelpers.getObjectField(extra, "mThemeChangedFlags") as Long
+        if (uxIconConfig == -1L) null
+        else ((uxIconConfig shr 4) and 0xF) == 3L && (themeChangedFlags and 16L) == 0L
+    } catch (_: Throwable) { null }
+
     // Below this share of opaque pixels the icon is a bare glyph with no background shape,
     // so there is no background tone to remap — it only gets tinted.
     private const val BACKGROUND_COVERAGE = 0.35f
@@ -92,6 +106,8 @@ object ShadeHook {
      */
     private fun applyLauncherIconTheme(d: Drawable, context: android.content.Context): Drawable {
         return try {
+            // Launcher draws icons as they are: a gray or black-and-white icon is not a themed one
+            if (launcherThemedIcons(context) == false) return d
             val src = d.toBitmap()
             val w = src.width
             val h = src.height
@@ -279,7 +295,7 @@ object ShadeHook {
         }
     }
 
-    fun hook(lpparam: XC_LoadPackage.LoadPackageParam) {
+    fun hook(lpparam: LoadPackageParam) {
         val expandableRowClass = XposedHelpers.findClass(
             "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
             lpparam.classLoader

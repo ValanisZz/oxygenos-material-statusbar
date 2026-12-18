@@ -5,10 +5,10 @@ import android.app.Notification
 import android.content.Context
 import android.graphics.drawable.Icon
 import android.service.notification.StatusBarNotification
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import ru.valanis.oneplus.hook.xposed.XC_MethodHook
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 import ru.valanis.oneplus.hook.core.ChannelIconStore
 import ru.valanis.oneplus.hook.core.IconUtils
 import ru.valanis.oneplus.hook.core.IconUtils.toBitmap
@@ -22,7 +22,30 @@ object StatusBarHook {
     @Volatile
     private var appContext: Context? = null
 
-    fun hook(lpparam: XC_LoadPackage.LoadPackageParam) {
+    // Descriptors returned for the status bar (second argument false). ColorOS 17.0.2+ caches one
+    // descriptor per notification and returns that same object for both arguments: the shade
+    // branch must not overwrite it, or the status bar shows the colored app icon.
+    private val statusBarDescriptors =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, Boolean>())
+
+    // Status bar icon -> its loaded drawable, by identity: our replacement icons are cached
+    // objects, so the same Icon comes back for every update of the notification
+    private val sbDrawables =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<Icon, android.graphics.drawable.Drawable.ConstantState>())
+
+    // Set by OplusNotificationFixHelper.fixSmallIcon when it swaps in the app icon. Our framework
+    // hook normally prevents that; this covers a build where the hook does not take effect.
+    private const val EXTRA_OPLUS_SMALL_ICON = "oplus_small_icon"
+
+    /** The app's own small icon, as saved before the OS replaced it, or null if nothing was saved. */
+    @Suppress("DEPRECATION")
+    fun savedSmallIcon(notification: Notification): Icon? = try {
+        val extras = notification.extras
+        extras?.getParcelable(IconUtils.EXTRAS_ORIGINAL_ICON) as? Icon
+            ?: extras?.getParcelable(EXTRA_OPLUS_SMALL_ICON) as? Icon
+    } catch (_: Throwable) { null }
+
+    fun hook(lpparam: LoadPackageParam) {
         val iconManagerClass = XposedHelpers.findClass(
             "com.android.systemui.statusbar.notification.icon.IconManager",
             lpparam.classLoader
@@ -47,6 +70,8 @@ object StatusBarHook {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val result = param.result ?: return
                     val allowConversationGroup = param.args.getOrNull(1) as? Boolean ?: false
+                    if (!allowConversationGroup) statusBarDescriptors[result] = true
+                    else if (statusBarDescriptors.containsKey(result)) return
                     if (!allowConversationGroup && !PreferenceUtils.isStatusBarEnabled()) return
                     if (allowConversationGroup && !PreferenceUtils.isShadeEnabled() &&
                         !PreferenceUtils.isNotificationCategoryIconsEnabled()
@@ -98,10 +123,7 @@ object StatusBarHook {
         val channelOverride = if (channelId.isNotEmpty())
             IconUtils.channelOverrideIcon(pkgName, channelId, context) else null
         // The app's own icon as the framework hook saved it at post time
-        @Suppress("DEPRECATION")
-        val saved = try {
-            notification.extras?.getParcelable(IconUtils.EXTRAS_ORIGINAL_ICON) as? Icon
-        } catch (_: Throwable) { null }
+        val saved = savedSmallIcon(notification)
         val smallIcon = channelOverride
             ?: IconUtils.customSmallIcon(pkgName, notification, context)
             ?: saved ?: notification.smallIcon ?: return
@@ -166,6 +188,35 @@ object StatusBarHook {
         IconUtils.evictIfNeeded(IconUtils.descriptorCache, IconUtils.MAX_DESCRIPTOR_CACHE)
         IconUtils.descriptorCache[cacheKey] = finalIcon
         iconField.set(result, finalIcon)
+    }
+
+    /**
+     * ColorOS 17.0.2+: the status bar icon view gets its drawable from SharedIconManager, which
+     * caches it under the notification's own small icon (resource or uri), not under the icon in
+     * the descriptor. That shows the stock icon, or the icon of another notification sharing that
+     * small icon. With the status bar option on, answer with the descriptor's icon itself.
+     */
+    fun hookSharedStatusBarIcon(managerClass: Class<*>) {
+        val statusBarIconClass = XposedHelpers.findClass(
+            "com.android.internal.statusbar.StatusBarIcon", managerClass.classLoader
+        )
+        val iconField = XposedHelpers.findField(statusBarIconClass, "icon")
+        val hooked = XposedBridge.hookAllMethods(managerClass, "getSharedStatusBarIcon", object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                try {
+                    if (!PreferenceUtils.isStatusBarEnabled()) return
+                    val descriptor = param.args.getOrNull(1) ?: return
+                    val icon = iconField.get(descriptor) as? Icon ?: return
+                    val context = XposedHelpers.getObjectField(param.thisObject, "context") as? Context ?: return
+                    sbDrawables[icon]?.let { param.result = it.newDrawable().mutate(); return }
+                    val d = icon.loadDrawable(context) ?: return
+                    d.constantState?.let { sbDrawables[icon] = it }
+                    // A suspend function may return its value right away instead of suspending
+                    param.result = d.mutate()
+                } catch (_: Throwable) {}
+            }
+        })
+        if (hooked.isEmpty()) throw NoSuchMethodError("getSharedStatusBarIcon")
     }
 
     private fun handleShadeIcon(

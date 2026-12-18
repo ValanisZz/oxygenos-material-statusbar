@@ -4,10 +4,13 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.os.Process
 import android.util.Log
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.IXposedHookZygoteInit
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import io.github.libxposed.api.XposedModule
+import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
+import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 import ru.valanis.oneplus.hook.core.ChannelIconStore
 import ru.valanis.oneplus.hook.core.PreferenceUtils
 import ru.valanis.oneplus.hook.framework.FrameworkHook
@@ -64,19 +67,28 @@ object HookStatus {
  *   - [SettingsHook]: injects module entry and settings screen into system Settings.
  */
 @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
+class MainHook : XposedModule() {
 
     companion object {
         private const val TAG = "OxygenOSMaterialIcons"
         private val warmedUp = AtomicBoolean(false)
     }
 
-    override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
+    override fun onModuleLoaded(param: ModuleLoadedParam) {
+        XposedBridge.attach(this)
         // The only hook every scoped process needs. Everything else is installed per
-        // process in handleLoadPackage, so e.g. system_server doesn't pay for SystemUI hooks.
+        // package in handlePackage, so e.g. system_server doesn't pay for SystemUI hooks.
         try { AodHook.hookDisableRamlessFeature() } catch (t: Throwable) {
-            XposedBridge.log("$TAG initZygote/ramless: ${t.message}")
+            XposedBridge.log("$TAG onModuleLoaded/ramless: ${t.message}")
         }
+    }
+
+    override fun onSystemServerStarting(param: SystemServerStartingParam) {
+        handlePackage(LoadPackageParam("android", param.classLoader))
+    }
+
+    override fun onPackageReady(param: PackageReadyParam) {
+        handlePackage(LoadPackageParam(param.packageName, param.classLoader))
     }
 
     /**
@@ -103,7 +115,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
         }.start()
     }
 
-    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun handlePackage(lpparam: LoadPackageParam) {
         when (lpparam.packageName) {
             "android" -> {
                 FrameworkHook.hook(lpparam)
@@ -118,6 +130,13 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                 if (Build.VERSION.SDK_INT >= 37) {
                     HookStatus.run("cos17 row icon provider") { ShadeHookCos17.hook(lpparam) }
                 }
+                // ColorOS 17.0.2+ only: earlier builds have no such class and are left as they are
+                XposedHelpers.findClassIfExists(
+                    "com.oplus.systemui.notification.icon.SharedIconManagerImpl", lpparam.classLoader
+                )?.let { manager ->
+                    HookStatus.run("SharedIconManager.getSharedStatusBarIcon") { StatusBarHook.hookSharedStatusBarIcon(manager) }
+                    HookStatus.run("SharedIconManager.getSharedNotificationIcon") { ShadeHookCos17.hookSharedNotificationIcon(manager) }
+                }
                 AodHook.hookSystemUIAod(lpparam)
                 HookStatus.run("engine class loader") { AodHook.hookEngineLoader() }
                 warmUp()
@@ -129,7 +148,7 @@ class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
                     if (lpparam.packageName == "com.oplus.notificationmanager") {
                         Log.i(
                             TAG,
-                            "handleLoadPackage notificationmanager pid=${Process.myPid()}"
+                            "handlePackage notificationmanager pid=${Process.myPid()}"
                         )
                     }
                     SettingsHook.hook(lpparam)

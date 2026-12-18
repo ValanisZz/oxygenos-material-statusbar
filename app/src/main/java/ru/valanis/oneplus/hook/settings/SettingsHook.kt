@@ -4,10 +4,10 @@ import android.annotation.SuppressLint
 import android.os.Process
 import android.util.Log
 import android.view.View
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.callbacks.XC_LoadPackage
+import ru.valanis.oneplus.hook.xposed.XC_MethodHook
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 
 @SuppressLint("PrivateApi")
 object SettingsHook {
@@ -116,7 +116,7 @@ object SettingsHook {
      * Надёжный подход: `findAndHookMethod` на **базовом** `Activity` / `Fragment` —
      * метод всегда определён в базе, колбэк фильтрует по конкретному имени класса.
      */
-    private fun hookOplusChannelNotificationActivity(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookOplusChannelNotificationActivity(lpparam: LoadPackageParam) {
         try {
             XposedHelpers.findAndHookMethod(
                 "android.app.Activity", lpparam.classLoader,
@@ -147,7 +147,7 @@ object SettingsHook {
      * Хук `Fragment.onResume` на базовом классе (метод там всегда есть).
      * Ловим и AndroidX, и platform Fragment.
      */
-    private fun hookOplusNotificationManagerFragments(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookOplusNotificationManagerFragments(lpparam: LoadPackageParam) {
         val fragmentClasses = listOf(
             "androidx.fragment.app.Fragment",
             "android.app.Fragment"
@@ -183,7 +183,7 @@ object SettingsHook {
     }
 
     private fun hookConcreteChannelNotificationFragments(
-        lpparam: XC_LoadPackage.LoadPackageParam,
+        lpparam: LoadPackageParam,
         injectEntry: Boolean
     ) {
         for (className in CHANNEL_ICON_FRAGMENT_CLASSES) {
@@ -206,7 +206,7 @@ object SettingsHook {
         }
     }
 
-    fun hook(lpparam: XC_LoadPackage.LoadPackageParam) {
+    fun hook(lpparam: LoadPackageParam) {
         val injectEntry = lpparam.packageName == "com.android.settings"
         Log.e(
             TAG,
@@ -331,9 +331,36 @@ object SettingsHook {
 
         hookWidgetIconPreview(lpparam)
         hookFullWidthDivider(lpparam)
+        if (injectEntry && android.os.Build.VERSION.SDK_INT >= 37) hookListTopPadding(lpparam)
         XposedBridge.log("$TAG: Settings hook OK (${lpparam.packageName}) pid=${Process.myPid()}")
         } catch (t: Throwable) {
             XposedBridge.log("$TAG Settings: ${t.message}")
+        }
+    }
+
+    /**
+     * COS 17: the module's screens are hosted by TopLevelSettings, the homepage fragment. When its
+     * list attaches to the window it calls setPaddingHorizontal, which also sets the top padding
+     * to 0. In a sub-page that padding is what keeps the first row below the floating app bar
+     * (SettingsBaseFragment.initMainLayoutPaddingTop sets it), so the first row ended up under the
+     * title. Re-apply the base fragment's top padding after it on the module's screens.
+     */
+    private fun hookListTopPadding(lpparam: LoadPackageParam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "com.android.settings.homepage.TopLevelSettings", lpparam.classLoader,
+                "setPaddingHorizontal", Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            if (!SettingsScreenBuilder.isModuleScreen(param.thisObject)) return
+                            XposedHelpers.callMethod(param.thisObject, "initMainLayoutPaddingTop")
+                        } catch (_: Throwable) {}
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG: hook TopLevelSettings.setPaddingHorizontal failed: ${t.message}")
         }
     }
 
@@ -342,7 +369,7 @@ object SettingsHook {
      * icon column of the custom-icons app list undivided. Returning null makes the decoration use
      * the default start inset, so the divider spans the row like on the other screens.
      */
-    private fun hookFullWidthDivider(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookFullWidthDivider(lpparam: LoadPackageParam) {
         try {
             XposedHelpers.findAndHookMethod(
                 "com.coui.appcompat.preference.COUIPreference", lpparam.classLoader,
@@ -363,7 +390,7 @@ object SettingsHook {
      * Hook [onBindViewHolder] on COUI/Preference classes to display the icon preview
      * on the RIGHT side (widget frame) instead of the left (setIcon).
      */
-    private fun hookWidgetIconPreview(lpparam: XC_LoadPackage.LoadPackageParam) {
+    private fun hookWidgetIconPreview(lpparam: LoadPackageParam) {
         val candidates = listOf(
             "com.coui.appcompat.preference.COUIPreference",
             "com.coui.appcompat.preference.COUITwoTargetPreference",

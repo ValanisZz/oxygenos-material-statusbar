@@ -1,7 +1,6 @@
 package ru.valanis.oneplus.hook.settings
 
 import android.annotation.SuppressLint
-import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.content.ContentResolver
@@ -11,8 +10,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.XposedBridge
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
 import ru.valanis.oneplus.hook.core.IconUtils
 import ru.valanis.oneplus.hook.core.PreferenceUtils
 import ru.valanis.oneplus.statusbar.material.R
@@ -404,14 +403,6 @@ object SettingsScreenBuilder {
         applyUnifiedSectionStyle(listOf(swModule))
         applyUnifiedSectionStyle(listOf(swStatus, swShade, swAod))
         applyUnifiedSectionStyle(listOf(swNotificationCategories, customIconsPref))
-
-        // Action category
-        val actionCategory = createCategory()
-        XposedHelpers.callMethod(screen, "addPreference", actionCategory)
-        val restartPref = XposedHelpers.newInstance(prefClass, context)
-        XposedHelpers.callMethod(restartPref, "setTitle", settingsCtx.getString(R.string.btn_restart_systemui))
-        XposedHelpers.callMethod(restartPref, "setSummary", settingsCtx.getString(R.string.msg_saved))
-        XposedHelpers.callMethod(actionCategory, "addPreference", restartPref)
         addSpacer(bottomSpacerLayoutRes)
 
         // Listeners
@@ -433,21 +424,11 @@ object SettingsScreenBuilder {
             false
         }
 
-        val restartListener = Proxy.newProxyInstance(classLoader, arrayOf(clickListenerClass)) { _, method, _ ->
-            if (method.name == "onPreferenceClick") {
-                clearCachesAndRestartSystemUi(context)
-                return@newProxyInstance true
-            }
-            false
-        }
-
         try { XposedHelpers.callMethod(swModule, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
         try { XposedHelpers.callMethod(swStatus, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
         try { XposedHelpers.callMethod(swShade, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
         try { XposedHelpers.callMethod(swAod, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
         try { XposedHelpers.callMethod(swNotificationCategories, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
-
-        try { XposedHelpers.callMethod(restartPref, "setOnPreferenceClickListener", restartListener) } catch (_: Throwable) {}
 
         try { XposedHelpers.callMethod(fragment, "setPreferenceScreen", screen) } catch (_: Throwable) {
             XposedBridge.log("$TAG injectedSettings: setPreferenceScreen failed for ${fragment.javaClass.name}")
@@ -457,6 +438,10 @@ object SettingsScreenBuilder {
         XposedBridge.log("$TAG injectedSettings: built on ${fragment.javaClass.name}")
         return true
     }
+
+    /** True for the module's own screens (main, custom icons, custom icons of one app). */
+    fun isModuleScreen(fragment: Any): Boolean =
+        customIconsAppPkg(fragment) != null || isCustomIconsScreen(fragment) || isInjectedSettingsScreen(fragment)
 
     private fun subScreenIntent(title: String, args: Bundle): Intent = Intent().apply {
         setClassName("com.android.settings", "com.android.settings.SubSettings")
@@ -532,7 +517,8 @@ object SettingsScreenBuilder {
             val topAdjust = (-2f * density).toInt()
             val left = list.paddingLeft
             val right = list.paddingRight
-            val top = topAdjust
+            // COS 17: the list's top padding is what keeps its first row below the app bar
+            val top = if (android.os.Build.VERSION.SDK_INT >= 37) list.paddingTop else topAdjust
             val bottom = max(list.paddingBottom, bottomExtra)
             list.setPadding(left, top, right, bottom)
             try {
@@ -697,48 +683,6 @@ object SettingsScreenBuilder {
         }
         sb.append("</map>\n")
         return sb.toString()
-    }
-
-    // ── Restart SystemUI ───────────────────────────────────────────────
-
-    private fun clearCachesAndRestartSystemUi(context: Context) {
-        try { IconUtils.clearAllCaches() } catch (_: Throwable) {}
-        if (tryRestartViaSu()) return
-        if (tryRestartViaActivityManager(context)) return
-        tryRestartViaAmCommand()
-    }
-
-    private fun tryRestartViaSu(): Boolean {
-        val commands = listOf(
-            "pkill -f com.android.systemui",
-            "killall com.android.systemui",
-            "am force-stop com.android.systemui"
-        )
-        for (command in commands) {
-            try {
-                val p = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
-                p.waitFor()
-                if (p.exitValue() == 0) return true
-            } catch (_: Throwable) {}
-        }
-        return false
-    }
-
-    private fun tryRestartViaActivityManager(context: Context): Boolean {
-        return try {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            am.javaClass.getMethod("forceStopPackage", String::class.java)
-                .invoke(am, "com.android.systemui")
-            true
-        } catch (_: Throwable) { false }
-    }
-
-    private fun tryRestartViaAmCommand(): Boolean {
-        return try {
-            val p = Runtime.getRuntime().exec(arrayOf("am", "force-stop", "com.android.systemui"))
-            p.waitFor()
-            p.exitValue() == 0
-        } catch (_: Throwable) { false }
     }
 
     private val DEFAULTS: Map<String, Boolean> = mapOf(

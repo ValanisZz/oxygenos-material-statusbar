@@ -18,7 +18,7 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.graphics.get
 import androidx.core.graphics.scale
-import de.robv.android.xposed.XposedHelpers
+import ru.valanis.oneplus.hook.xposed.XposedHelpers
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import ru.valanis.oneplus.statusbar.material.R
@@ -389,7 +389,7 @@ object IconUtils {
         }
 
         if (shapes.isEmpty()) {
-            de.robv.android.xposed.XposedBridge.log("OxygenOSMaterialIcons parseSvgXml: no renderable shapes")
+            ru.valanis.oneplus.hook.xposed.XposedBridge.log("OxygenOSMaterialIcons parseSvgXml: no renderable shapes")
             return null
         }
 
