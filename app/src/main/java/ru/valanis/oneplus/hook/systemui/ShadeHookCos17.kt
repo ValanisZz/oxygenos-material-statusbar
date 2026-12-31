@@ -40,25 +40,25 @@ object ShadeHookCos17 {
 
     /** What the module shows for this provider's notification, or null to leave it stock. */
     private fun target(provider: Any): Target? {
-        if (!PreferenceUtils.isShadeEnabled() && !PreferenceUtils.isNotificationCategoryIconsEnabled()) return null
+        if (!PreferenceUtils.isShadeColoredIconsEnabled() && !PreferenceUtils.isNotificationCategoryIconsEnabled()) return null
         val sbn = XposedHelpers.getObjectField(provider, "\$sbn") as? StatusBarNotification ?: return null
         val context = XposedHelpers.getObjectField(provider, "\$context") as? Context ?: return null
         return target(sbn, context)
     }
 
     private fun target(sbn: StatusBarNotification, context: Context): Target? {
-        val shadeEnabled = PreferenceUtils.isShadeEnabled()
+        val colored = PreferenceUtils.isShadeColoredIconsEnabled()
         val categoryEnabled = PreferenceUtils.isNotificationCategoryIconsEnabled()
-        if (!shadeEnabled && !categoryEnabled) return null
+        if (!colored && !categoryEnabled) return null
         val pkg = sbn.packageName ?: return null
         val channelId = try { AodHook.noteNotification(sbn)?.channelId } catch (_: Throwable) { null } ?: ""
         val channelPath =
             if (channelId.isNotEmpty() && categoryEnabled) ChannelIconStore.getShadePath(pkg, channelId) else null
-        // Shade option off: only per-category icons are applied
-        if (!shadeEnabled && channelPath == null) return null
-        // Shade option off + monochrome category icon: stock look, tinted by the shade.
+        // Colored icons off: only per-category icons are applied
+        if (!colored && channelPath == null) return null
+        // Colored icons off + monochrome category icon: stock look, tinted by the shade.
         // That one stays a small icon and is put in place by ShadeHook.
-        val tinted = !shadeEnabled && ChannelIconStore.isMonochrome(pkg, channelId)
+        val tinted = !colored && ChannelIconStore.isMonochrome(pkg, channelId)
         return Target(pkg, context, channelPath, tinted)
     }
 
@@ -109,11 +109,14 @@ object ShadeHookCos17 {
                     val context = XposedHelpers.getObjectField(param.thisObject, "context") as? Context ?: return
                     val t = target(sbn, context) ?: return
                     val channelIcon = t.channelPath?.let { IconUtils.loadDrawableFromXmlPath(it, context) }
+                    // Second argument true = icon for the badge on a large picture or for color
+                    // extraction, not for the row header: the size setting does not apply
+                    val resizable = param.args.getOrNull(1) != true
                     // A suspend function may return its value right away instead of suspending
                     param.result = when {
                         // Stock look: the header tints it like its neighbours
                         t.tinted -> channelIcon ?: return
-                        else -> ShadeHook.noTint(channelIcon ?: ShadeHook.getCachedAppIcon(t.pkg, context))
+                        else -> ShadeHook.noTint(channelIcon ?: ShadeHook.getCachedAppIcon(t.pkg, context), resizable)
                     }
                 } catch (_: Throwable) {}
             }

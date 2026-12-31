@@ -29,8 +29,20 @@ import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sqrt
 
+/**
+ * Icon loading, conversion and caches used by all hooks. Has no hooks of its own.
+ *
+ * Cache rules:
+ *   - keys describe the icon's content, never just the package: an app has several small icons;
+ *   - a cached drawable is handed out as a new instance (constantState.newDrawable().mutate()),
+ *     otherwise views sharing it overwrite each other's bounds and tint;
+ *   - descriptorCache keys start with "sb_" (status bar) or "shade_": each area clears only its
+ *     own entries;
+ *   - identity maps are weak, so they never keep a notification's icon alive.
+ */
 object IconUtils {
 
+    /** Notification extra with the app's own small icon, written in system_server. */
     const val EXTRAS_ORIGINAL_ICON = "oxygen_material_orig_icon"
 
     private const val MAX_MONOCHROME_CACHE = 100
@@ -608,6 +620,7 @@ object IconUtils {
         } catch (_: Throwable) { null }
     }
 
+    /** [ensureMonochrome] with a cache. [rawPath] keeps icons loaded without the theme separate. */
     fun getCachedMonochrome(icon: Icon?, pkg: String, drawable: Drawable, rawPath: Boolean = false): Drawable {
         val baseKey = icon?.let { getIconCacheKey(it, pkg) }
             ?: "fallback_${pkg}_${try { bitmapHash(drawable.toBitmap()) } catch (_: Throwable) { 0 }}"
@@ -630,6 +643,10 @@ object IconUtils {
         return getCachedMonochrome(null, pkg, drawable)
     }
 
+    /**
+     * Loads a resource icon through the app's own resources, bypassing the system icon theme:
+     * the theme can swap a monochrome glyph for a colored picture with a background.
+     */
     fun loadIconWithoutTheme(icon: Icon, pkg: String, context: Context): Drawable? {
         try {
             if (icon.type != Icon.TYPE_RESOURCE) return null
@@ -652,6 +669,7 @@ object IconUtils {
         }
     }
 
+    /** Tells a package name from a path or url in the AOD engine's image requests. */
     fun looksLikePackageName(s: String): Boolean {
         if (s.length < 3 || !s[0].isLetter()) return false
         if (!s.contains('.')) return false
@@ -661,6 +679,7 @@ object IconUtils {
         return true
     }
 
+    /** True if over 30% of the sampled visible pixels have a noticeable color. */
     fun isColoredIcon(bitmap: Bitmap): Boolean {
         val width = bitmap.width
         val height = bitmap.height
@@ -694,6 +713,12 @@ object IconUtils {
         return totalChecked > 0 && coloredPixels.toFloat() / totalChecked > 0.3f
     }
 
+    /**
+     * Turns any icon into a white picture whose shape is in the alpha channel. Tries, in order:
+     * the adaptive icon's monochrome layer, the icon's own transparency, a silhouette by contrast
+     * with the background, and brightness as alpha. Each step is taken only if the previous one
+     * gave a solid block or an almost empty picture ([isBadSilhouette]).
+     */
     fun ensureMonochrome(drawable: Drawable): Drawable {
         if (drawable is AdaptiveIconDrawable) {
             try {
@@ -746,6 +771,7 @@ object IconUtils {
         return silhouette
     }
 
+    /** Scales to an exact size. Pass a [cacheKey] only if it identifies the picture itself. */
     fun fitToSize(drawable: Drawable, targetW: Int, targetH: Int, res: Resources, cacheKey: String? = null): Drawable {
         if (targetW <= 0 || targetH <= 0) return drawable
         val key = cacheKey?.let { "fit_${it}_${targetW}_${targetH}" }
@@ -764,6 +790,7 @@ object IconUtils {
         return result.constantState?.newDrawable()?.mutate() ?: result
     }
 
+    /** Removes the color but keeps the shading: the last resort for AOD app icons. */
     fun toWhiteSilhouette(drawable: Drawable): Drawable {
         val src = drawable.toBitmap()
         val result = createBitmap(src.width, src.height)
@@ -782,6 +809,7 @@ object IconUtils {
         }
     }
 
+    /** True if a mask is unreadable: over 80% filled or over 90% empty. */
     fun isBadSilhouette(bitmap: Bitmap): Boolean {
         val step = maxOf(1, minOf(bitmap.width, bitmap.height) / 8)
         var opaqueCount = 0
@@ -803,6 +831,7 @@ object IconUtils {
         return opaqueCount.toFloat() / total > 0.80f || transparentCount.toFloat() / total > 0.90f
     }
 
+    /** Checks the corners and edges only: that is where an opaque background would be. */
     private fun hasTransparency(bitmap: Bitmap): Boolean {
         val w = bitmap.width
         val h = bitmap.height
@@ -851,6 +880,7 @@ object IconUtils {
         return result.toDrawable(Resources.getSystem())
     }
 
+    /** Alpha = color distance from the background, whose color is the median along the edges. */
     private fun toForegroundSilhouette(src: Bitmap): Drawable {
         val w = src.width
         val h = src.height
@@ -906,6 +936,7 @@ object IconUtils {
         return result.toDrawable(Resources.getSystem())
     }
 
+    /** Alpha = brightness, inverted for a light picture so that the glyph is what stays. */
     private fun toLuminanceAlpha(src: Bitmap): Drawable {
         val w = src.width
         val h = src.height
@@ -938,6 +969,7 @@ object IconUtils {
         return result.toDrawable(Resources.getSystem())
     }
 
+    /** For a BitmapDrawable returns its own bitmap, not a copy: never draw into the result. */
     fun Drawable.toBitmap(): Bitmap {
         if (this is BitmapDrawable && bitmap != null) return bitmap!!
         val w = max(1, intrinsicWidth)

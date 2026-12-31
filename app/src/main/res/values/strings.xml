@@ -8,6 +8,11 @@
     <string name="pref_status_bar_desc">Apply Material adaptive icons in the status bar</string>
     <string name="pref_shade">Notification Shade</string>
     <string name="pref_shade_desc">Show colored app icons instead of monochrome notification icons</string>
+    <string name="pref_shade_master">Enable injection</string>
+    <string name="pref_shade_master_desc">Allow the module to change icons in the notification shade</string>
+    <string name="pref_shade_colored">Colored icons</string>
+    <string name="pref_shade_icon_size">Shade icon size</string>
+    <string name="pref_icon_size_standard">Standard</string>
     <string name="pref_aod">Always on Display</string>
     <string name="pref_aod_desc">Apply Material adaptive icons on AOD screen</string>
     <string name="pref_notification_categories">Custom icons for notification categories</string>

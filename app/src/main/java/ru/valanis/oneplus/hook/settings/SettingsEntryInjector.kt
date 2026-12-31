@@ -11,6 +11,15 @@ import ru.valanis.oneplus.statusbar.material.R
 import java.lang.reflect.Proxy
 import kotlin.math.max
 
+/**
+ * Adds the "Material icons" entry to the Settings homepage, right below the notifications item.
+ * The neighbour is found by key, then by title (keys differ between firmwares), and the entry is
+ * created from its class and style so it looks native under any theme.
+ *
+ * The entry opens SubSettings with the homepage fragment (TopLevelSettings) and a marker extra;
+ * [SettingsScreenBuilder.tryBuild] sees the marker and replaces the fragment's content. Settings
+ * only opens fragments it knows, so the module can't bring its own.
+ */
 @SuppressLint("PrivateApi")
 object SettingsEntryInjector {
 
@@ -32,6 +41,7 @@ object SettingsEntryInjector {
         "Notifications and status bar"
     )
 
+    /** Safe to call repeatedly: returns if the entry is already there or this is another page. */
     fun inject(fragment: Any) {
         val context = try { XposedHelpers.callMethod(fragment, "getContext") as? Context } catch (_: Throwable) { null } ?: return
         val screen = try { XposedHelpers.callMethod(fragment, "getPreferenceScreen") } catch (_: Throwable) { null } ?: return

@@ -4,6 +4,10 @@ import android.content.Context
 import ru.valanis.oneplus.hook.xposed.XposedHelpers
 import kotlin.math.max
 
+/**
+ * Reflection helpers for the preference tree of the host app. Its androidx classes come from
+ * another class loader than the module's, so they can't be used directly, only by name.
+ */
 object PreferenceHelper {
 
     fun findByKeys(group: Any, keys: List<String>): Any? {

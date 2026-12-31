@@ -15,6 +15,14 @@ import ru.valanis.oneplus.hook.core.PreferenceUtils
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * system_server hooks, the same on 16 and 17:
+ *   - fixSmallIcon: keeps the app's own small icon in the notification (see [hook]);
+ *   - enqueueNotificationInternal: drops identical re-posts (see [hookNotificationDedup]).
+ *
+ * This process decides what every other process sees, and a wrong skip here loses a
+ * notification update for the whole system. When in doubt, let the call through.
+ */
 @SuppressLint("PrivateApi")
 object FrameworkHook {
 
@@ -23,12 +31,27 @@ object FrameworkHook {
     // Even a stream of identical updates is let through this often, as a safety net
     private const val FORCE_PASS_MS = 60_000L
     private const val MAX_TRACKED = 120
+    // Diagnostics: logs every evaluation, skip reason, pass and drop to the LSPosed log
+    private const val DEBUG_DEDUP = false
 
     private class DedupEntry(@Volatile var hash: Int, @Volatile var lastPassMs: Long)
 
     private val dedupEntries = ConcurrentHashMap<String, DedupEntry>()
     private val droppedTotal = AtomicLong(0)
 
+    // The post being processed on this thread, with the time it was first seen. Shared by the
+    // whole process like [dedupEntries] - never make it local to one hook installation: a second
+    // installation would not recognise the post the first one has just let through, find its
+    // hash already stored and drop it. That freezes every ongoing notification (VPN speed,
+    // download progress) at its first content - the likely cause of such reports about 17.1.
+    private val processingMarker = ThreadLocal<Pair<Notification, Long>?>()
+
+    /**
+     * fixSmallIcon(Notification, ...) returns the notification with its small icon replaced by
+     * the colored app icon. The original is always saved to the extras first (the only copy
+     * SystemUI and AOD can restore it from); with the status bar option on, the replacement is
+     * skipped altogether by returning the notification untouched.
+     */
     fun hook(lpparam: LoadPackageParam) {
         HookStatus.run("OplusNotificationFixHelper.fixSmallIcon") {
             val helperClass = XposedHelpers.findClass(
@@ -71,10 +94,9 @@ object FrameworkHook {
      *   - custom RemoteViews and big pictures can't be compared, so they always pass,
      *   - any change in visible fields changes the hash, so the update passes,
      *   - identical updates still pass at least once per [FORCE_PASS_MS].
+     *
+     * Any new visible field must be added to [contentHash], or its changes will be dropped.
      */
-    // Diagnostics: logs every evaluation, skip reason, pass and drop to the LSPosed log
-    private const val DEBUG_DEDUP = false
-
     private fun hookNotificationDedup(lpparam: LoadPackageParam) {
         val nmsClass = XposedHelpers.findClass(
             "com.android.server.notification.NotificationManagerService",
@@ -92,7 +114,7 @@ object FrameworkHook {
         // which must be evaluated again. Delegation happens within the same call stack
         // (microseconds), so a 1 s TTL cleanly separates the two cases; a stale marker
         // merely skips evaluation (pass-through), never drops.
-        val processingMarker = ThreadLocal<Pair<Notification, Long>?>()
+        // The marker itself is process-wide: see [processingMarker].
         val unhooks = XposedBridge.hookAllMethods(nmsClass, "enqueueNotificationInternal", object : XC_MethodHook() {
             @Suppress("DEPRECATION")
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -115,7 +137,7 @@ object FrameworkHook {
                     val marker = processingMarker.get()
                     if (marker != null && marker.first === n && nowMs - marker.second < 1000L) {
                         debugSkip("nested")
-                        return // nested overload delegation of the same post
+                        return // same post again: nested overload or a second hook
                     }
                     processingMarker.set(n to nowMs)
                     val ongoing = (n.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||

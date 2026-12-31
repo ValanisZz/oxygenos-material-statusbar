@@ -14,6 +14,14 @@ import ru.valanis.oneplus.hook.core.IconUtils
 import ru.valanis.oneplus.hook.core.IconUtils.toBitmap
 import ru.valanis.oneplus.hook.core.PreferenceUtils
 
+/**
+ * Status bar icons, all versions: shows the app's own monochrome small icon instead of the
+ * colored app icon the OS puts there.
+ *
+ * The saved original (see [savedSmallIcon]) wins over the notification's current small icon,
+ * because the OS may have replaced the latter. A colored icon is converted to a white mask:
+ * the status bar only uses the alpha channel, so it would otherwise turn into a solid blob.
+ */
 @SuppressLint("PrivateApi")
 object StatusBarHook {
 
@@ -45,6 +53,12 @@ object StatusBarHook {
             ?: extras?.getParcelable(EXTRA_OPLUS_SMALL_ICON) as? Icon
     } catch (_: Throwable) { null }
 
+    /**
+     * IconManager.getIconDescriptor(entry, allowConversationGroup) builds the StatusBarIcon.
+     * Argument false = the icon for the status bar, true = the one for the shade / shelf: they
+     * need different icons, so the argument must always be checked. On 17.0.2+ both calls can
+     * return one shared object, see [statusBarDescriptors].
+     */
     fun hook(lpparam: LoadPackageParam) {
         val iconManagerClass = XposedHelpers.findClass(
             "com.android.systemui.statusbar.notification.icon.IconManager",
@@ -73,7 +87,7 @@ object StatusBarHook {
                     if (!allowConversationGroup) statusBarDescriptors[result] = true
                     else if (statusBarDescriptors.containsKey(result)) return
                     if (!allowConversationGroup && !PreferenceUtils.isStatusBarEnabled()) return
-                    if (allowConversationGroup && !PreferenceUtils.isShadeEnabled() &&
+                    if (allowConversationGroup && !PreferenceUtils.isShadeColoredIconsEnabled() &&
                         !PreferenceUtils.isNotificationCategoryIconsEnabled()
                     ) return
                     try {
@@ -112,6 +126,14 @@ object StatusBarHook {
         )
     }
 
+    /**
+     * Puts the status bar icon into the descriptor. Order: the user's category icon, the
+     * module's own icon for a system app, the app's saved small icon, the current small icon.
+     *
+     * The result is cached by the icon's content (resource id, uri or pixels), not by package:
+     * one app may use several small icons (Teams chat / missed call). The same Icon object must
+     * come back for repeated updates - [sbDrawables] is keyed by its identity.
+     */
     private fun handleStatusBarIcon(
         result: Any,
         iconField: java.lang.reflect.Field,
@@ -219,6 +241,7 @@ object StatusBarHook {
         if (hooked.isEmpty()) throw NoSuchMethodError("getSharedStatusBarIcon")
     }
 
+    /** The shade / shelf descriptor: category icon or app icon. Header icons are [ShadeHook]'s. */
     private fun handleShadeIcon(
         result: Any,
         iconField: java.lang.reflect.Field,
@@ -227,11 +250,11 @@ object StatusBarHook {
         context: Context
     ) {
         val channelId = try { notification.channelId } catch (_: Throwable) { null } ?: ""
-        // Shade option off: only per-category icons are applied
-        if (!PreferenceUtils.isShadeEnabled() &&
+        // Colored icons off: only per-category icons are applied
+        if (!PreferenceUtils.isShadeColoredIconsEnabled() &&
             (channelId.isEmpty() || ChannelIconStore.getPath(pkgName, channelId) == null)
         ) return
-        val shadeCacheKey =if (channelId.isNotEmpty()) "shade_${pkgName}_$channelId" else "shade_$pkgName"
+        val shadeCacheKey = if (channelId.isNotEmpty()) "shade_${pkgName}_$channelId" else "shade_$pkgName"
         IconUtils.descriptorCache[shadeCacheKey]?.let { cached ->
             iconField.set(result, cached)
             return

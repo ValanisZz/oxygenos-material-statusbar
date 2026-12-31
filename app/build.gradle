@@ -13,8 +13,8 @@ android {
         minSdk 26
         //noinspection OldTargetApi
         targetSdk 34
-        versionCode 170100
-        versionName "17.1"
+        versionCode 170200
+        versionName "17.2"
     }
 
     kotlin {

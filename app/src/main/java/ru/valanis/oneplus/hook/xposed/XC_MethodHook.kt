@@ -16,6 +16,13 @@ abstract class XC_MethodHook(val priority: Int = XposedInterface.PRIORITY_DEFAUL
 
     open fun afterHookedMethod(param: MethodHookParam) {}
 
+    /**
+     * The order below is the contract every hook relies on:
+     *   1. before; if it threw, its result is discarded and the original still runs;
+     *   2. the original, with the (possibly changed) args, unless before set a result;
+     *   3. after; if it threw, the outcome of step 2 is restored.
+     * The original's own exception is passed on: hiding it would change the system's behaviour.
+     */
     internal fun intercept(chain: XposedInterface.Chain): Any? {
         val param = MethodHookParam(chain.executable, chain.thisObject, chain.args.toTypedArray())
         try {

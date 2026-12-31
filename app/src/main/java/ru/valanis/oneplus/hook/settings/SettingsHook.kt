@@ -9,6 +9,16 @@ import ru.valanis.oneplus.hook.xposed.XposedBridge
 import ru.valanis.oneplus.hook.xposed.XposedHelpers
 import ru.valanis.oneplus.hook.xposed.LoadPackageParam
 
+/**
+ * Hooks for system Settings and the Oplus notification manager:
+ *   - Settings: the "Material icons" entry ([SettingsEntryInjector]) and the module's screens
+ *     ([SettingsScreenBuilder]);
+ *   - both: the icon section on a notification category's page ([ChannelNotificationIconInjector]).
+ *
+ * The same injection is attached to several lifecycle methods, because OEM fragments override
+ * them without calling super and each firmware misses a different one. Several of them therefore
+ * fire for one page, so every injector must check that its item is not there yet.
+ */
 @SuppressLint("PrivateApi")
 object SettingsHook {
 
@@ -206,6 +216,7 @@ object SettingsHook {
         }
     }
 
+    /** [lpparam] is com.android.settings (entry + screens) or com.oplus.notificationmanager. */
     fun hook(lpparam: LoadPackageParam) {
         val injectEntry = lpparam.packageName == "com.android.settings"
         Log.e(
@@ -379,7 +390,10 @@ object SettingsHook {
                         val key = try {
                             XposedHelpers.callMethod(param.thisObject, "getKey") as? String
                         } catch (_: Throwable) { null } ?: return
-                        if (key.startsWith(SettingsScreenBuilder.CUSTOM_ICONS_ENTRY_KEY_PREFIX)) param.result = null
+                        // The slider row hides its own title view, so nothing can align to it
+                        if (key == IconSizeSlider.PREF_KEY ||
+                            key.startsWith(SettingsScreenBuilder.CUSTOM_ICONS_ENTRY_KEY_PREFIX)
+                        ) param.result = null
                     }
                 }
             )
@@ -388,7 +402,11 @@ object SettingsHook {
 
     /**
      * Hook [onBindViewHolder] on COUI/Preference classes to display the icon preview
-     * on the RIGHT side (widget frame) instead of the left (setIcon).
+     * on the RIGHT side (widget frame) instead of the left (setIcon), and to turn one row into
+     * the icon size slider ([IconSizeSlider]).
+     *
+     * COUI classes call super.onBindViewHolder, so a row passes here twice per bind, and rows are
+     * recycled: everything done to a row must be repeatable and must not leak into other rows.
      */
     private fun hookWidgetIconPreview(lpparam: LoadPackageParam) {
         val candidates = listOf(
@@ -417,6 +435,7 @@ object SettingsHook {
                                 XposedHelpers.callMethod(param.thisObject, "isChecked") as? Boolean
                             } catch (_: Throwable) { null } ?: true
                             SettingsScreenBuilder.bindCustomIconPreview(key, itemView, enabled && checked)
+                            IconSizeSlider.bind(key, holder, itemView, enabled)
                         } catch (_: Throwable) {}
                         if (key !in ChannelNotificationIconInjector.ICON_PREF_KEYS) return
                         val widgetFrame = try {

@@ -26,8 +26,21 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Always-On Display icons: white silhouettes of the small icons.
+ *
+ * Two parts work together:
+ *   - tracking ([noteNotification], [track]): remembers for every package the icon of its most
+ *     recent notification in IconUtils.iconCache;
+ *   - drawing (engine hooks): the AOD engine asks for a picture per PACKAGE, not per
+ *     notification, and is answered from that cache.
+ *
+ * AOD runs inside SystemUI on some firmwares and in com.oplus.aod on others, and the engine is a
+ * plugin dex loaded later from its own class loader. Hence several ways to reach it
+ * ([hookEngineLoader], [hookUIEngineManagerInit]), and AtomicBoolean flags that let only the
+ * first one install the hooks. Do not remove the flags.
+ */
 @Suppress("DEPRECATION")
-
 @SuppressLint("PrivateApi")
 object AodHook {
 
@@ -73,6 +86,11 @@ object AodHook {
     //  Process-wide framework hooks
     // ═══════════════════════════════════════════════
 
+    /**
+     * Reports the "ramless AOD" feature as absent, which makes the AOD engine take the path that
+     * draws small icons - the one the hooks below work on. Installed from onModuleLoaded, before
+     * any package of the process is loaded, so the first read of the flag is already answered.
+     */
     fun hookDisableRamlessFeature() {
         val cfgClass = Class.forName("com.oplus.content.OplusFeatureConfigManager")
         if (!ramlessHooked.compareAndSet(false, true)) return
@@ -278,6 +296,7 @@ object AodHook {
         HookStatus.run("aod Notification.getLargeIcon") { hookNotificationGetLargeIcon() }
     }
 
+    /** The engine draws PackageManager's app icon: answer with the tracked small icon. */
     private fun hookPmGetApplicationIcon() {
         val pmClass = Class.forName("android.app.ApplicationPackageManager")
         XposedBridge.hookAllMethods(pmClass, "getApplicationIcon", object : XC_MethodHook() {
@@ -306,6 +325,7 @@ object AodHook {
         })
     }
 
+    /** Some engine styles prefer the large icon (avatar, cover): answer with the small one. */
     private fun hookNotificationGetLargeIcon() {
         XposedBridge.hookAllMethods(Notification::class.java, "getLargeIcon", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
@@ -362,6 +382,7 @@ object AodHook {
     //  Private implementation
     // ═══════════════════════════════════════════════
 
+    /** Incoming notification on AOD: its category icon must be in place before it is drawn. */
     private fun hookAodNotificationLayoutSmallIcon(lpparam: LoadPackageParam) {
         HookStatus.run("AOD NotificationLayout.onReceiveNotification") {
             val layoutClass = XposedHelpers.findClass(
@@ -382,6 +403,7 @@ object AodHook {
         }
     }
 
+    /** Curved-edge notification effect: draws the category icon there as well. */
     private fun hookAodCurvedDisplaySmallIcon(lpparam: LoadPackageParam) {
         // CurvedDisplayManager posts ShowCurvedNotification (a Runnable) to a Handler.
         // When run() fires, mNotification holds the SBN to display on the curved edge.
@@ -442,6 +464,7 @@ object AodHook {
         }
     }
 
+    /** com.oplus.aod keeps the engine's class loader in a field: a second way to reach it. */
     private fun hookUIEngineManagerInit(lpparam: LoadPackageParam) {
         try {
             val uiemClass = XposedHelpers.findClass(
@@ -479,6 +502,7 @@ object AodHook {
     //  Engine hooks (AOD VariUIEngine)
     // ═══════════════════════════════════════════════
 
+    /** Each engine version has a different subset of these classes: a failure is not an error. */
     private fun hookAllEngineClasses(engineCL: ClassLoader) {
         var ok = 0
         try { hookEngineUpdateNotificationIconData(engineCL); ok++ } catch (t: Throwable) {
@@ -496,6 +520,12 @@ object AodHook {
         XposedBridge.log("$TAG hookAllEngineClasses: $ok/4 hooks installed")
     }
 
+    /**
+     * The icon row: updateNotificationIconData(String[] packages, Drawable[] icons). Replaces the
+     * drawables in place, scaled to the size of the original ones - the engine lays the row out
+     * by their intrinsic size. First tries the icon without the system icon theme (a themed one
+     * has a background and turns into a blob), then the icon as loaded, then the original's mask.
+     */
     private fun hookEngineUpdateNotificationIconData(engineCL: ClassLoader) {
         val nvClass = engineCL.loadClass("com.oplus.egview.widget.NotificationView")
         XposedBridge.hookAllMethods(nvClass, "updateNotificationIconData", object : XC_MethodHook() {
@@ -558,6 +588,7 @@ object AodHook {
         })
     }
 
+    /** getPackageDrawable(list, pkg, sbn): here the notification is known, so its own icon is used. */
     private fun hookEngineNotificationView(engineCL: ClassLoader) {
         val nvClass = engineCL.loadClass("com.oplus.egview.widget.NotificationView")
         XposedBridge.hookAllMethods(nvClass, "getPackageDrawable", object : XC_MethodHook() {
@@ -590,6 +621,7 @@ object AodHook {
         })
     }
 
+    /** The engine's own "app icon by package" helper, which bypasses PackageManager's hook. */
     private fun hookEngineEgCommonHelper(engineCL: ClassLoader) {
         try {
             val helperClass = engineCL.loadClass("com.oplus.egview.util.EgCommonHelper")
@@ -616,6 +648,7 @@ object AodHook {
         } catch (_: Throwable) {}
     }
 
+    /** loadGeneric(what, imageView): "what" is a package name for icons, a file or url otherwise. */
     private fun hookEngineGlideLoader(engineCL: ClassLoader) {
         try {
             val loaderClass = engineCL.loadClass("com.oplus.egview.glide.GlideLoaderKt")

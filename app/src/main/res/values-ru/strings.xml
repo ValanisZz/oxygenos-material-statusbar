@@ -8,6 +8,11 @@
     <string name="pref_status_bar_desc">Использовать Material адаптивные иконки в строке состояния</string>
     <string name="pref_shade">Шторка уведомлений</string>
     <string name="pref_shade_desc">Показывать цветные значки приложений вместо монохромных значков уведомлений</string>
+    <string name="pref_shade_master">Включить инъекцию</string>
+    <string name="pref_shade_master_desc">Разрешить модулю изменять иконки в шторке уведомлений</string>
+    <string name="pref_shade_colored">Цветные иконки</string>
+    <string name="pref_shade_icon_size">Размер иконок в шторке</string>
+    <string name="pref_icon_size_standard">Стандартный</string>
     <string name="pref_aod">Всегда включенный дисплей (AOD)</string>
     <string name="pref_aod_desc">Использовать Material адаптивные иконки в режиме постоянно включенного дисплея</string>
     <string name="pref_notification_categories">Индивидуальные значки для категорий уведомлений</string>

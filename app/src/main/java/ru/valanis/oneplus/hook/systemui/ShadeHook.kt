@@ -17,6 +17,26 @@ import ru.valanis.oneplus.hook.core.PreferenceUtils
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Notification shade icons, all versions: shows the app icon (or the user's category icon) in
+ * the row header instead of the small icon. On 17 [ShadeHookCos17] supplies the icon earlier and
+ * these hooks find it already in place.
+ *
+ * One icon is set by several system passes, and each hook in [hook] covers one of them:
+ *   1. setImageIcon / setImageIconAsync - RemoteViews binding, before the first frame;
+ *   2. onContentUpdated / proxyOnContentUpdated - after binding, when the row is known;
+ *   3. setOriginalIconColor - the monochrome tint, suppressed for our icons;
+ *   4. setImageDrawable on the group view - icon of a collapsed group.
+ * Removing any of them brings back a flash of the stock icon or a washed-out icon.
+ *
+ * View tags carry the state between the passes: [OUR_ICON_TAG] says whose icon the view holds,
+ * [ICON_TAG_KEY] which source it was made from (lets an unchanged icon be skipped, so frequent
+ * updates don't flicker). Everything the module shows is wrapped in [NoTintDrawable].
+ *
+ * Two independent options, both under the shade master switch:
+ *   - colored icons: the passes above;
+ *   - icon size: [NoTintDrawable] scales the module's icons, [scaleStockIcon] all the others.
+ */
 @SuppressLint("PrivateApi")
 object ShadeHook {
 
@@ -29,25 +49,242 @@ object ShadeHook {
     // View-tag key: true = this icon view holds our full-color replacement, so the shade's
     // monochrome setOriginalIconColor tint must be suppressed; false = stock icon, leave it.
     private const val OUR_ICON_TAG = 0x7A9C0DE2.toInt()
+    // View-tag key: true = the view's outline clipping was switched off for an enlarged icon
+    private const val OUTLINE_OFF_TAG = 0x7A9C0DE4.toInt()
+    // View-tag keys on the parents of an enlarged icon: true = this clipping has to stay off
+    private const val CLIP_CHILDREN_OFF_TAG = 0x7A9C0DE5.toInt()
+    private const val CLIP_PADDING_OFF_TAG = 0x7A9C0DE6.toInt()
+    // How far up the enlarged icon may need room: header, its frame, the notification content
+    private const val MAX_OVERFLOW_PARENTS = 3
     private val appIconCache = ConcurrentHashMap<String, Drawable>()
 
-    // A drawable wrapper that ignores color-filter / tint. The shade tints the small icon
-    // via setColorFilter directly on the drawable (setOriginalIconColor, updateIconColor) in
-    // a pass that runs after we set it; wrapping makes those calls no-ops.
-    private class NoTintDrawable(base: Drawable) :
+    // Every resizable icon currently in use, to repaint them when the size setting changes
+    private val liveIcons =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<NoTintDrawable, Boolean>())
+    // The same for views showing a stock icon
+    private val stockIconViews =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<ImageView, Boolean>())
+
+    /**
+     * Wrapper around every icon the module puts in the shade. It does two things:
+     *
+     * 1. Ignores color filters and tints. The shade tints the small icon via setColorFilter
+     *    directly on the drawable (setOriginalIconColor, updateIconColor) in a pass that runs
+     *    after we set it; wrapping makes those calls no-ops.
+     * 2. Applies the icon size setting while drawing ([PreferenceUtils.shadeIconScale]).
+     *
+     * Why the size is applied here and not elsewhere:
+     *   - view scale: the shade's own expand/collapse animations set and reset scaleX/scaleY;
+     *   - view size or padding: relayouts the header and the system resets the padding on 17;
+     *   - resized bitmaps: every icon cache would need the size in its key.
+     *
+     * An icon above 100% reaches outside its view, see [letOverflow].
+     *
+     * [resizable] is false where the icon is not the row's header icon (see [noTint]).
+     */
+    private class NoTintDrawable(base: Drawable, private val resizable: Boolean = true) :
         android.graphics.drawable.DrawableWrapper(base) {
         init {
             // The base may already carry a tint applied before we wrapped it — clear it,
             // then block any further tinting below.
             base.clearColorFilter()
+            if (resizable) liveIcons[this] = true
         }
+
+        override fun draw(canvas: android.graphics.Canvas) {
+            val view = callback as? android.view.View
+            var scale = if (resizable) PreferenceUtils.shadeIconScale() else 1f
+            // Not in a view, i.e. drawn into a bitmap of the icon's size: no room to grow
+            if (view == null) scale = scale.coerceAtMost(1f)
+            if (view != null) {
+                if (scale > 1f) letOverflow(view, scale) else restoreOutline(view)
+            }
+            // Standard size: exactly the stock drawing path
+            if (scale == 1f) {
+                super.draw(canvas)
+                return
+            }
+            val saved = canvas.save()
+            canvas.scale(scale, scale, bounds.exactCenterX(), bounds.exactCenterY())
+            if (view != null) roundedClip(view, android.graphics.RectF(bounds))?.let { canvas.clipPath(it) }
+            super.draw(canvas)
+            canvas.restoreToCount(saved)
+        }
+
         override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
         override fun setColorFilter(color: Int, mode: android.graphics.PorterDuff.Mode) {}
         override fun setTintList(tint: android.content.res.ColorStateList?) {}
         override fun setTint(tintColor: Int) {}
     }
 
-    fun noTint(base: Drawable): Drawable = NoTintDrawable(base)
+    /**
+     * The icon view rounds its corners by clipping to its outline. A resized icon no longer
+     * matches that outline, so a square one would show sharp corners: the clip has to be repeated
+     * inside the scaled canvas. Returns it for an icon filling [area], or null if the view does
+     * not round its corners.
+     */
+    private fun roundedClip(view: android.view.View, area: android.graphics.RectF): android.graphics.Path? {
+        val rounded = view.clipToOutline || view.getTag(OUTLINE_OFF_TAG) == true
+        if (!rounded || view.width == 0) return null
+        val outline = android.graphics.Outline()
+        view.outlineProvider?.getOutline(view, outline)
+        if (outline.radius <= 0f) return null
+        // The outline is in view pixels, a drawable may be drawn through a scaling matrix
+        val radius = outline.radius * area.width() / view.width
+        return android.graphics.Path().apply {
+            addRoundRect(area, radius, radius, android.graphics.Path.Direction.CW)
+        }
+    }
+
+    /**
+     * Applies the size setting to a stock icon, i.e. any icon not wrapped in [NoTintDrawable]:
+     * colored icons are off, or the system put its own icon in. Called before the row icon
+     * [view] draws its image; returns the canvas state to restore afterwards, or null if the
+     * canvas was left alone.
+     *
+     * A stock icon must not be wrapped in a drawable of ours to resize it: the system picks the
+     * tint by the drawable's class (vector, adaptive, grayscale bitmap) and would color a wrapped
+     * one differently.
+     */
+    private fun scaleStockIcon(view: ImageView, canvas: android.graphics.Canvas): Int? {
+        // Scales itself
+        if (view.drawable is NoTintDrawable) return null
+        stockIconViews[view] = true
+        val scale = PreferenceUtils.shadeIconScale()
+        if (scale > 1f) letOverflow(view, scale) else restoreOutline(view)
+        if (scale == 1f) return null
+        val saved = canvas.save()
+        canvas.scale(scale, scale, view.width / 2f, view.height / 2f)
+        roundedClip(view, android.graphics.RectF(0f, 0f, view.width.toFloat(), view.height.toFloat()))
+            ?.let { canvas.clipPath(it) }
+        return saved
+    }
+
+    /**
+     * Makes room for an icon drawn larger than its [view]: by default the view's outline and the
+     * parents cut it off at the view's edge. Only the parents the icon really sticks out of are
+     * changed, because clipping further up is what hides a collapsed notification's content.
+     *
+     * Called on every draw, not once: ColorOS turns the outline clipping back on with each
+     * update of the notification (updateIconRoundness). When nothing has changed it only
+     * compares a few values. These are display properties read after the view has been drawn,
+     * so they already apply to the current frame.
+     *
+     * The parents are also tagged: the system switches their clipping back on without redrawing
+     * the icon, so this method alone can't keep up. See [hookOverflow].
+     */
+    private fun letOverflow(view: android.view.View, scale: Float) {
+        if (view.clipToOutline) {
+            view.clipToOutline = false
+            view.setTag(OUTLINE_OFF_TAG, true)
+        }
+        if (view is ImageView && view.cropToPadding) view.cropToPadding = false
+
+        val dx = kotlin.math.ceil(view.width * (scale - 1f) / 2f).toInt()
+        val dy = kotlin.math.ceil(view.height * (scale - 1f) / 2f).toInt()
+        // The icon's edges in the coordinates of [child]
+        var left = -dx
+        var top = -dy
+        var right = view.width + dx
+        var bottom = view.height + dy
+        var child = view
+        repeat(MAX_OVERFLOW_PARENTS) {
+            if (left >= 0 && top >= 0 && right <= child.width && bottom <= child.height) return
+            val parent = child.parent as? android.view.ViewGroup ?: return
+            if (parent.getTag(CLIP_CHILDREN_OFF_TAG) != true) parent.setTag(CLIP_CHILDREN_OFF_TAG, true)
+            if (parent.clipChildren) parent.clipChildren = false
+            val x = child.left - parent.scrollX
+            val y = child.top - parent.scrollY
+            left += x
+            right += x
+            top += y
+            bottom += y
+            if (left < parent.paddingLeft || top < parent.paddingTop ||
+                right > parent.width - parent.paddingRight || bottom > parent.height - parent.paddingBottom
+            ) {
+                if (parent.getTag(CLIP_PADDING_OFF_TAG) != true) parent.setTag(CLIP_PADDING_OFF_TAG, true)
+                if (parent.clipToPadding) parent.clipToPadding = false
+            }
+            child = parent
+        }
+    }
+
+    /**
+     * Keeps an enlarged icon whole while a notification expands or collapses. Without these hooks
+     * the icon is cut to a square by its view's bounds, for two reasons:
+     *
+     * 1. The animation (ViewClippingUtil) remembers the parents' clipping when it starts and puts
+     *    it back when it ends. If it started before the icon was first drawn, it puts back "on",
+     *    and the icon stays square until something redraws it. Parents tagged by [letOverflow]
+     *    therefore refuse to turn clipping on while the icon is enlarged.
+     * 2. A view that fades while its rendering "overlaps" is drawn through a layer of the view's
+     *    own size. The icon view reports overlapping only because of its background, which is
+     *    transparent, so answering "no" changes nothing but the layer.
+     */
+    private fun hookOverflow(isRowIcon: (ImageView) -> Boolean) {
+        fun keepOff(tag: Int) = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (param.args.getOrNull(0) != true) return
+                val parent = param.thisObject as? android.view.View ?: return
+                if (parent.getTag(tag) == true && PreferenceUtils.shadeIconScale() > 1f) param.args[0] = false
+            }
+        }
+        for ((name, tag) in listOf("setClipChildren" to CLIP_CHILDREN_OFF_TAG, "setClipToPadding" to CLIP_PADDING_OFF_TAG)) {
+            HookStatus.run("shade ViewGroup.$name") {
+                if (XposedBridge.hookAllMethods(android.view.ViewGroup::class.java, name, keepOff(tag)).isEmpty()) {
+                    throw NoSuchMethodError(name)
+                }
+            }
+        }
+        HookStatus.run("shade ViewClippingUtil") {
+            // Not hooked: it only must not contain inlined copies of the two setters above
+            XposedHelpers.findClass("com.android.internal.widget.ViewClippingUtil", ImageView::class.java.classLoader)
+                .declaredMethods.filter { it.name == "setClippingDeactivated" }
+                .ifEmpty { throw NoSuchMethodError("setClippingDeactivated") }
+                .forEach { XposedBridge.deoptimize(it) }
+        }
+        HookStatus.run("shade ImageView.hasOverlappingRendering") {
+            val hooked = XposedBridge.hookAllMethods(ImageView::class.java, "hasOverlappingRendering", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val view = param.thisObject as? ImageView ?: return
+                    if (isRowIcon(view) && PreferenceUtils.shadeIconScale() > 1f) param.result = false
+                }
+            })
+            if (hooked.isEmpty()) throw NoSuchMethodError("hasOverlappingRendering")
+        }
+    }
+
+    /** Undoes [letOverflow] for the view itself once the icon fits again. */
+    private fun restoreOutline(view: android.view.View) {
+        if (view.getTag(OUTLINE_OFF_TAG) != true) return
+        view.setTag(OUTLINE_OFF_TAG, null)
+        // No background = the system has since put in an icon with a badge, which it leaves unclipped
+        if (view.background != null) view.clipToOutline = true
+    }
+
+    /**
+     * Wraps [base] so the shade can't tint it. [resizable] = false for icons drawn as part of
+     * something else (the app badge on a large picture), which must keep their full size.
+     */
+    fun noTint(base: Drawable, resizable: Boolean = true): Drawable = NoTintDrawable(base, resizable)
+
+    /**
+     * Colored icons are off and the view gets a stock icon again. Without this the tag left from
+     * our icon would keep the shade's tint away from the stock one.
+     */
+    private fun releaseIcon(view: ImageView) {
+        if (view.getTag(OUR_ICON_TAG) == true) view.setTag(OUR_ICON_TAG, false)
+    }
+
+    /** The size setting changed: repaint the icons already on screen, no rebind needed. */
+    private fun redrawIcons() {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            val icons = synchronized(liveIcons) { liveIcons.keys.toList() }
+            for (icon in icons) icon.invalidateSelf()
+            val views = synchronized(stockIconViews) { stockIconViews.keys.toList() }
+            for (view in views) view.invalidate()
+        }
+    }
 
     // Cache key suffix: the themed-icon palette differs between light and dark, so the
     // two variants must not share an entry.
@@ -170,6 +407,11 @@ object ShadeHook {
         }
     }
 
+    /**
+     * The app icon as the launcher shows it, cached per package and light/dark mode.
+     * A cache hit returns a new instance: header, group and badge views draw the same icon at
+     * the same time, and sharing one instance would mix up their bounds and tint.
+     */
     fun getCachedAppIcon(pkg: String, context: android.content.Context): Drawable {
         ensureIconThemeReceiver(context)
         val key = "$pkg#${themeSuffix(context)}"
@@ -268,6 +510,11 @@ object ShadeHook {
         v.drawable?.clearColorFilter()
     }
 
+    /**
+     * The same icon as an Icon, for the bind-time hook. Every Icon returned is remembered in
+     * [appIconIcons], which is how the hook recognises its own icon coming back through the
+     * super call and does not replace it twice.
+     */
     private fun getCachedAppIconAsIcon(pkg: String, context: android.content.Context): Icon? {
         val key = "$pkg#${themeSuffix(context)}"
         appIconAsIconCache[key]?.let { return it }
@@ -296,6 +543,8 @@ object ShadeHook {
     }
 
     fun hook(lpparam: LoadPackageParam) {
+        PreferenceUtils.onShadeIconScaleChanged = ::redrawIcons
+
         val expandableRowClass = XposedHelpers.findClass(
             "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
             lpparam.classLoader
@@ -304,10 +553,17 @@ object ShadeHook {
         val getEntryMethod: Method = expandableRowClass.getDeclaredMethod("getEntry")
         val getSbnMethodCache = ConcurrentHashMap<Class<*>, Method>()
 
+        // Pass 2: the row is attached, so the notification (package + category) is certain.
+        // Final word on the icon; does nothing when the right one is already in place.
         fun setShadeIcon(wrapper: Any, mRow: Any?) {
-            // With the shade option off only per-category icons are applied here
-            val shadeEnabled = PreferenceUtils.isShadeEnabled()
-            if (!shadeEnabled && !PreferenceUtils.isNotificationCategoryIconsEnabled()) return
+            // With colored icons off only per-category icons are applied here
+            val colored = PreferenceUtils.isShadeColoredIconsEnabled()
+            if (!colored && !PreferenceUtils.isNotificationCategoryIconsEnabled()) {
+                try {
+                    (XposedHelpers.getObjectField(wrapper, "mIcon") as? ImageView)?.let { releaseIcon(it) }
+                } catch (_: Throwable) {}
+                return
+            }
             try {
                 val row = mRow ?: XposedHelpers.getObjectField(wrapper, "mRow") ?: return
                 val mIcon = XposedHelpers.getObjectField(wrapper, "mIcon") as? ImageView ?: return
@@ -324,10 +580,10 @@ object ShadeHook {
                     if (channelId.isNotEmpty() && PreferenceUtils.isNotificationCategoryIconsEnabled())
                         ChannelIconStore.getShadePath(pkg, channelId)
                     else null
-                if (!shadeEnabled && channelPath == null) return
-                // Shade option off: the category icon follows the stock look - tinted by the
+                if (!colored && channelPath == null) { releaseIcon(mIcon); return }
+                // Colored icons off: the category icon follows the stock look - tinted by the
                 // shade like its neighbours when marked monochrome, shown as-is otherwise
-                val tinted = !shadeEnabled && ChannelIconStore.isMonochrome(pkg, channelId)
+                val tinted = !colored && ChannelIconStore.isMonochrome(pkg, channelId)
                 val sourceKey = if (channelPath != null) IconUtils.pathKey(channelPath)
                 else appSourceKey(pkg, mIcon.context)
 
@@ -371,6 +627,7 @@ object ShadeHook {
             } catch (_: Throwable) {}
         }
 
+        // Header wrapper classes by firmware; a missing one is normal (reported as "-" in the log)
         val pairs = listOf(
             "com.oplus.systemui.statusbar.notification.row.wrapper.OplusNotificationHeaderViewWrapperExImp" to "proxyOnContentUpdated",
             "com.android.systemui.statusbar.notification.row.wrapper.NotificationHeaderViewWrapper" to "onContentUpdated",
@@ -414,6 +671,9 @@ object ShadeHook {
             return null
         }
 
+        // Pass 1. Hooked on ImageView itself, i.e. on every icon SystemUI binds: keep the cheap
+        // tests (view id, our own icon) first. Without a known notification it must do nothing
+        // rather than guess - pass 2 finishes such rows.
         val bindTimeIconHook = object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 try {
@@ -423,9 +683,9 @@ object ShadeHook {
                     val icon = param.args.getOrNull(0) as? Icon ?: return
                     // Our own replacement passing through the super call
                     if (appIconIcons.containsKey(icon)) return
-                    val shadeEnabled = PreferenceUtils.isShadeEnabled()
+                    val colored = PreferenceUtils.isShadeColoredIconsEnabled()
                     val categoryEnabled = PreferenceUtils.isNotificationCategoryIconsEnabled()
-                    if (!shadeEnabled && !categoryEnabled) return
+                    if (!colored && !categoryEnabled) { releaseIcon(view); return }
 
                     // The small icon object identifies its notification (package + category)
                     // even while the views are inflated off-screen with no row to walk up to
@@ -451,12 +711,12 @@ object ShadeHook {
                     val channelPath =
                         if (channelId.isNotEmpty() && categoryEnabled) ChannelIconStore.getShadePath(pkg, channelId)
                         else null
-                    // Shade option off: only per-category icons are applied
-                    if (!shadeEnabled && channelPath == null) return
+                    // Colored icons off: only per-category icons are applied
+                    if (!colored && channelPath == null) { releaseIcon(view); return }
                     val ctx = view.context
                     val channelIcon =
                         if (channelPath != null) IconUtils.channelOverrideIcon(pkg, channelId, ctx, "shade") else null
-                    if (!shadeEnabled && ChannelIconStore.isMonochrome(pkg, channelId)) {
+                    if (!colored && ChannelIconStore.isMonochrome(pkg, channelId)) {
                         // Stock look: the shade tints the category icon like its neighbours
                         if (channelIcon != null) param.args[0] = channelIcon
                         view.setTag(OUR_ICON_TAG, false)
@@ -490,6 +750,23 @@ object ShadeHook {
                 try {
                     val view = param.thisObject as? ImageView ?: return
                     if (view.getTag(OUR_ICON_TAG) != true) return
+                    // The async variant only returns a Runnable that sets the icon later: wrap
+                    // the icon right there, or it shows unwrapped (tinted, full size) until the
+                    // next pass. Only when this call put our icon in ("srcKey"): the view tag
+                    // may be left over from before colored icons were switched off.
+                    val apply = param.result as? Runnable
+                    if (apply != null && param.getObjectExtra("srcKey") != null) {
+                        param.result = Runnable {
+                            apply.run()
+                            try {
+                                val cur = view.drawable
+                                if (view.getTag(OUR_ICON_TAG) == true && cur != null && cur !is NoTintDrawable) {
+                                    view.setImageDrawable(NoTintDrawable(cur))
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                        return
+                    }
                     val d = view.drawable ?: return
                     if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
                         // Already wrapped when the subclass override delegated to ImageView
@@ -572,8 +849,8 @@ object ShadeHook {
                     // must come before anything else
                     val view = param.thisObject ?: return
                     if (!groupRowIconClass.isInstance(view)) return
-                    val shadeEnabled = PreferenceUtils.isShadeEnabled()
-                    if (!shadeEnabled && !PreferenceUtils.isNotificationCategoryIconsEnabled()) return
+                    val colored = PreferenceUtils.isShadeColoredIconsEnabled()
+                    if (!colored && !PreferenceUtils.isNotificationCategoryIconsEnabled()) return
                     try {
                         val v = view as? ImageView ?: return
                         val arg = param.args.getOrNull(0) ?: return
@@ -607,8 +884,8 @@ object ShadeHook {
                         val channelId = try { notification?.channelId } catch (_: Throwable) { null } ?: ""
                         val ctx = v.context
 
-                        // Shade option off: only per-category icons are applied
-                        if (!shadeEnabled && (channelId.isEmpty() ||
+                        // Colored icons off: only per-category icons are applied
+                        if (!colored && (channelId.isEmpty() ||
                                 ChannelIconStore.getShadePath(pkg, channelId) == null)
                         ) return
                         if (ChannelIconStore.isMonochrome(pkg, channelId)) return
@@ -633,6 +910,30 @@ object ShadeHook {
                     XposedBridge.hookAllMethods(cls, "setImageDrawable", groupIconHook)
                 } catch (_: Throwable) {}
             }
+        }
+
+        // Icon size for stock icons. No row icon class overrides onDraw, so ImageView's own is
+        // hooked. It runs for every image SystemUI draws: the id and class tests come first.
+        HookStatus.run("shade ImageView.onDraw") {
+            val cachingIconClass = XposedHelpers.findClass("com.android.internal.widget.CachingIconView", lpparam.classLoader)
+            fun isRowIcon(view: ImageView): Boolean =
+                (view.id == android.R.id.icon && cachingIconClass.isInstance(view)) ||
+                    groupRowIconClass?.isInstance(view) == true
+            hookOverflow(::isRowIcon)
+            val hooked = XposedBridge.hookAllMethods(ImageView::class.java, "onDraw", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val view = param.thisObject as? ImageView ?: return
+                    if (!isRowIcon(view)) return
+                    val canvas = param.args.getOrNull(0) as? android.graphics.Canvas ?: return
+                    scaleStockIcon(view, canvas)?.let { param.setObjectExtra("saved", it) }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val saved = param.getObjectExtra("saved") as? Int ?: return
+                    (param.args[0] as android.graphics.Canvas).restoreToCount(saved)
+                }
+            })
+            if (hooked.isEmpty()) throw NoSuchMethodError("onDraw")
         }
     }
 }

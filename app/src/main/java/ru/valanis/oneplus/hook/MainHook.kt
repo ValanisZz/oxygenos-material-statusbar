@@ -19,6 +19,7 @@ import ru.valanis.oneplus.hook.systemui.AodHook
 import ru.valanis.oneplus.hook.systemui.ShadeHook
 import ru.valanis.oneplus.hook.systemui.ShadeHookCos17
 import ru.valanis.oneplus.hook.systemui.StatusBarHook
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -65,6 +66,13 @@ object HookStatus {
  *   - [ShadeHook]: forces colored app icons on notification headers.
  *   - [AodHook]: hooks for SystemUI-side AOD + VariUIEngine + com.oplus.aod process.
  *   - [SettingsHook]: injects module entry and settings screen into system Settings.
+ *
+ * Rules that keep it working (each was a bug once):
+ *   - Install every hook exactly once per class loader ([installOnce]).
+ *   - A hook callback must never throw and must leave the stock result alone when in doubt.
+ *   - Nothing slow (files, su, IPC to a not yet running process) on the SystemUI main thread:
+ *     settings and the category-icon map are read by background executors.
+ *   - Status bar, shade and AOD caches are separate: refreshing one must not disturb another.
  */
 @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
 class MainHook : XposedModule() {
@@ -72,9 +80,29 @@ class MainHook : XposedModule() {
     companion object {
         private const val TAG = "OxygenOSMaterialIcons"
         private val warmedUp = AtomicBoolean(false)
+        private val repeatLogged = AtomicBoolean(false)
     }
 
+    // Class loader -> packages whose hooks are already installed on it, see [installOnce]
+    private val installed = WeakHashMap<ClassLoader, MutableSet<String>>()
+
+    /**
+     * True the first time [packageName] is seen with [classLoader], false on every repeat.
+     *
+     * Why: the modern API calls [onPackageReady] each time a LoadedApk (re)creates its class
+     * loader - split APKs, and theme / wallpaper / overlay changes - not once per process as the
+     * legacy handleLoadPackage did. Without this guard every such event stacks one more copy of
+     * all hooks on the same methods (17.1 had no guard, see [FrameworkHook] for what that breaks).
+     *
+     * The class loader is part of the key on purpose: another loader means other classes, and
+     * those do need their own hooks.
+     */
+    private fun installOnce(packageName: String, classLoader: ClassLoader): Boolean =
+        synchronized(installed) { installed.getOrPut(classLoader) { HashSet() }.add(packageName) }
+
+    /** Runs first in every scoped process, before any package is known (replaces initZygote). */
     override fun onModuleLoaded(param: ModuleLoadedParam) {
+        // Must stay first: every hook and log call goes through the attached module
         XposedBridge.attach(this)
         // The only hook every scoped process needs. Everything else is installed per
         // package in handlePackage, so e.g. system_server doesn't pay for SystemUI hooks.
@@ -83,13 +111,39 @@ class MainHook : XposedModule() {
         }
     }
 
+    /** The only entry point for system_server. [param] carries the services.jar class loader. */
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
+        if (!installOnce("android", param.classLoader)) return
         handlePackage(LoadPackageParam("android", param.classLoader))
     }
 
+    /**
+     * Entry point for app processes. May be called many times for one package: [installOnce].
+     *
+     * "android" is ignored here: system_server can report it through this callback IN ADDITION
+     * to [onSystemServerStarting], and hooking there twice loses notification updates.
+     * It happens whenever the overlays of "android" differ from the ones cached in the process
+     * (theme, accent color), possibly during boot, so it depends on the phone's setup. The log
+     * line tells whether a given phone is affected.
+     *
+     * Packages opened only for their resources are ignored too. The legacy API never reported
+     * them; this one does, and e.g. system_server would get the hooks meant for SystemUI.
+     */
     override fun onPackageReady(param: PackageReadyParam) {
+        if (param.packageName == "android") {
+            if (repeatLogged.compareAndSet(false, true)) {
+                XposedBridge.log("$TAG: repeated load of \"android\" ignored")
+            }
+            return
+        }
+        if (!param.isFirstPackage && isResourceOnly(param.classLoader)) return
+        if (!installOnce(param.packageName, param.classLoader)) return
         handlePackage(LoadPackageParam(param.packageName, param.classLoader))
     }
+
+    /** True for the class loader of a package opened without its code: it has an empty dex path. */
+    private fun isResourceOnly(classLoader: ClassLoader): Boolean =
+        classLoader.toString().contains("DexPathList[[],")
 
     /**
      * Loads the settings and the channel-icon map before the first notification needs them:
@@ -115,6 +169,14 @@ class MainHook : XposedModule() {
         }.start()
     }
 
+    /**
+     * Installs the hooks of one package. Each hook runs in its own [HookStatus.run], so a class
+     * or method missing on one firmware never prevents the others from being installed.
+     *
+     * Version split: hooks shared by 16 and 17 come first; 17-only ones are gated by SDK level
+     * or by the presence of the class they need. Keep it that way - do not "unify" a 17 fix into
+     * a shared hook, Android 16 firmwares are not affected by the 17 problems.
+     */
     private fun handlePackage(lpparam: LoadPackageParam) {
         when (lpparam.packageName) {
             "android" -> {

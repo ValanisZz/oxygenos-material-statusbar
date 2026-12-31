@@ -20,6 +20,19 @@ import java.io.File
 import java.lang.reflect.Proxy
 import kotlin.math.max
 
+/**
+ * Builds the module's screens inside a Settings fragment: the main one, the notification shade
+ * options, the list of system apps with author icons, and the categories of one such app. Which
+ * one is told by marker extras.
+ *
+ * Preferences are created from the host's own (COUI) classes by reflection, with plain androidx
+ * as a fallback: this keeps cards, dividers and switches native on both 16 and 17. Rows of one
+ * card must be passed together, in order, to applyUnifiedSectionStyle, which rounds the corners
+ * of the first and the last one.
+ *
+ * Values are written to Settings.Global (always works, applied at once) and, where root is
+ * available, to the prefs file as a backup.
+ */
 @SuppressLint("PrivateApi")
 object SettingsScreenBuilder {
 
@@ -27,6 +40,7 @@ object SettingsScreenBuilder {
     private const val MODULE_SETTINGS_MARKER = "oxygen_material_module_settings_screen"
     private const val CUSTOM_ICONS_MARKER = "oxygen_material_custom_icons_screen"
     private const val CUSTOM_ICONS_APP_MARKER = "oxygen_material_custom_icons_app"
+    private const val SHADE_MARKER = "oxygen_material_shade_screen"
     private const val PREVIEW_TAG = "oxygen_material_custom_icon_preview"
     private const val PREVIEW_GAP_DP = 12
     // The theme text color has no disabled state here, so a disabled row's preview is dimmed by alpha
@@ -103,11 +117,17 @@ object SettingsScreenBuilder {
     private const val MODULE_PKG = PreferenceUtils.MODULE_PKG
     private const val PREF_FILENAME = "${ModulePreferences.PREF_FILE}.xml"
 
+    /**
+     * Replaces the content of [fragment] if it was opened as one of the module's screens.
+     * Returns false for any other fragment, which is then left untouched. Called on several
+     * lifecycle events: each call rebuilds the screen from the stored values.
+     */
     fun tryBuild(fragment: Any): Boolean {
         // Sub-screens are checked first: their titles would also match the main screen's title fallback
         val customIconsApp = customIconsAppPkg(fragment)
         val customIconsScreen = customIconsApp == null && isCustomIconsScreen(fragment)
-        if (customIconsApp == null && !customIconsScreen && !isInjectedSettingsScreen(fragment)) return false
+        val shadeScreen = isShadeScreen(fragment)
+        if (customIconsApp == null && !customIconsScreen && !shadeScreen && !isInjectedSettingsScreen(fragment)) return false
         val context = try { XposedHelpers.callMethod(fragment, "getContext") as? Context } catch (_: Throwable) { null } ?: return false
         val classLoader = fragment.javaClass.classLoader ?: return false
         val prefManager = try { XposedHelpers.callMethod(fragment, "getPreferenceManager") } catch (_: Throwable) { null } ?: run {
@@ -137,6 +157,7 @@ object SettingsScreenBuilder {
         val enableModule = currentPrefs.getValue(ModulePreferences.KEY_ENABLE_MODULE)
         val enableStatusBar = currentPrefs.getValue(ModulePreferences.KEY_ENABLE_STATUS_BAR)
         val enableShade = currentPrefs.getValue(ModulePreferences.KEY_ENABLE_SHADE)
+        val enableColoredIcons = currentPrefs.getValue(ModulePreferences.KEY_SHADE_COLORED_ICONS)
         val enableAod = currentPrefs.getValue(ModulePreferences.KEY_ENABLE_AOD)
         val enableCategoryIcons = currentPrefs.getValue(ModulePreferences.KEY_ENABLE_NOTIFICATION_CATEGORY_ICONS)
         val enableCustomIcons = currentPrefs.getValue(ModulePreferences.KEY_ENABLE_CUSTOM_ICONS)
@@ -184,6 +205,10 @@ object SettingsScreenBuilder {
             }
             return XposedHelpers.newInstance(switchCompatClass, context)
         }
+
+        fun newPlainPreference(): Any = try {
+            XposedHelpers.newInstance(XposedHelpers.findClass("com.coui.appcompat.preference.COUIPreference", classLoader), context)
+        } catch (_: Throwable) { XposedHelpers.newInstance(prefClass, context) }
 
         fun newJumpPreference(): Any = try {
             XposedHelpers.newInstance(XposedHelpers.findClass("com.coui.appcompat.preference.COUIJumpPreference", classLoader), context)
@@ -368,6 +393,34 @@ object SettingsScreenBuilder {
             return finish()
         }
 
+        if (shadeScreen) {
+            val masterCategory = createCategory(isFirst = true)
+            XposedHelpers.callMethod(screen, "addPreference", masterCategory)
+            val optionsCategory = createCategory()
+            XposedHelpers.callMethod(screen, "addPreference", optionsCategory)
+
+            val swShade = addSwitch(masterCategory, ModulePreferences.KEY_ENABLE_SHADE, settingsCtx.getString(R.string.pref_shade_master), R.string.pref_shade_master_desc, enableShade, enableModule)
+            // Both options work only while the master switch is on, but not on each other
+            val swColored = addSwitch(optionsCategory, ModulePreferences.KEY_SHADE_COLORED_ICONS, settingsCtx.getString(R.string.pref_shade_colored), R.string.pref_shade_desc, enableColoredIcons, enableModule && enableShade)
+            val sizePref = newPlainPreference()
+            XposedHelpers.callMethod(sizePref, "setKey", IconSizeSlider.PREF_KEY)
+            XposedHelpers.callMethod(sizePref, "setTitle", settingsCtx.getString(R.string.pref_shade_icon_size))
+            // Only the slider reacts to touch, not the whole row
+            XposedHelpers.callMethod(sizePref, "setSelectable", false)
+            XposedHelpers.callMethod(sizePref, "setEnabled", enableModule && enableShade)
+            IconSizeSlider.configure(shadeIconSizeConfig(context.contentResolver, settingsCtx))
+            XposedHelpers.callMethod(optionsCategory, "addPreference", sizePref)
+            applyUnifiedSectionStyle(listOf(swShade))
+            applyUnifiedSectionStyle(listOf(swColored, sizePref))
+            addSpacer(bottomSpacerLayoutRes)
+
+            val listener = onChange { key, value -> if (key == ModulePreferences.KEY_ENABLE_SHADE) setEnabled(listOf(swColored, sizePref), value) }
+            for (sw in listOf(swShade, swColored)) {
+                try { XposedHelpers.callMethod(sw, "setOnPreferenceChangeListener", listener) } catch (_: Throwable) {}
+            }
+            return finish()
+        }
+
         // Build categories
         val moduleCategory = createCategory(isFirst = true)
         XposedHelpers.callMethod(screen, "addPreference", moduleCategory)
@@ -381,7 +434,13 @@ object SettingsScreenBuilder {
         // Add switches
         val swModule = addSwitch(moduleCategory, ModulePreferences.KEY_ENABLE_MODULE, settingsCtx.getString(R.string.pref_enable_module), null, enableModule, true)
         val swStatus = addSwitch(behaviorCategory, ModulePreferences.KEY_ENABLE_STATUS_BAR, settingsCtx.getString(R.string.pref_status_bar), R.string.pref_status_bar_desc, enableStatusBar, enableModule)
-        val swShade = addSwitch(behaviorCategory, ModulePreferences.KEY_ENABLE_SHADE, settingsCtx.getString(R.string.pref_shade), R.string.pref_shade_desc, enableShade, enableModule)
+        // Opens the shade sub-screen, which holds its switches and the icon size
+        val shadePref = newJumpPreference()
+        val shadeTitle = settingsCtx.getString(R.string.pref_shade)
+        XposedHelpers.callMethod(shadePref, "setTitle", shadeTitle)
+        XposedHelpers.callMethod(shadePref, "setEnabled", enableModule)
+        XposedHelpers.callMethod(behaviorCategory, "addPreference", shadePref)
+        openOnClick(shadePref, subScreenIntent(shadeTitle, Bundle().apply { putBoolean(SHADE_MARKER, true) }))
         val swAod = addSwitch(behaviorCategory, ModulePreferences.KEY_ENABLE_AOD, settingsCtx.getString(R.string.pref_aod), R.string.pref_aod_desc, enableAod, enableModule)
         val swNotificationCategories = addSwitch(
             appsCategory,
@@ -401,7 +460,7 @@ object SettingsScreenBuilder {
         openOnClick(customIconsPref, subScreenIntent(customIconsTitle, Bundle().apply { putBoolean(CUSTOM_ICONS_MARKER, true) }))
 
         applyUnifiedSectionStyle(listOf(swModule))
-        applyUnifiedSectionStyle(listOf(swStatus, swShade, swAod))
+        applyUnifiedSectionStyle(listOf(swStatus, shadePref, swAod))
         applyUnifiedSectionStyle(listOf(swNotificationCategories, customIconsPref))
         addSpacer(bottomSpacerLayoutRes)
 
@@ -414,7 +473,7 @@ object SettingsScreenBuilder {
                 persist(key, newValue)
                 if (key == ModulePreferences.KEY_ENABLE_MODULE) {
                     try { XposedHelpers.callMethod(swStatus, "setEnabled", newValue) } catch (_: Throwable) {}
-                    try { XposedHelpers.callMethod(swShade, "setEnabled", newValue) } catch (_: Throwable) {}
+                    try { XposedHelpers.callMethod(shadePref, "setEnabled", newValue) } catch (_: Throwable) {}
                     try { XposedHelpers.callMethod(swAod, "setEnabled", newValue) } catch (_: Throwable) {}
                     try { XposedHelpers.callMethod(swNotificationCategories, "setEnabled", newValue) } catch (_: Throwable) {}
                     try { XposedHelpers.callMethod(customIconsPref, "setEnabled", newValue) } catch (_: Throwable) {}
@@ -426,7 +485,6 @@ object SettingsScreenBuilder {
 
         try { XposedHelpers.callMethod(swModule, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
         try { XposedHelpers.callMethod(swStatus, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
-        try { XposedHelpers.callMethod(swShade, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
         try { XposedHelpers.callMethod(swAod, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
         try { XposedHelpers.callMethod(swNotificationCategories, "setOnPreferenceChangeListener", changeListener) } catch (_: Throwable) {}
 
@@ -439,9 +497,40 @@ object SettingsScreenBuilder {
         return true
     }
 
-    /** True for the module's own screens (main, custom icons, custom icons of one app). */
+    /**
+     * State of the icon size slider. The size goes to Settings.Global only: SystemUI watches it
+     * and resizes the icons at once. The prefs file is left out - it holds booleans, and writing
+     * it runs su on the main thread, which would stall the slider while it is dragged.
+     */
+    private fun shadeIconSizeConfig(resolver: ContentResolver, moduleCtx: Context): IconSizeSlider.Config {
+        val globalKey = PreferenceUtils.globalKey(ModulePreferences.KEY_SHADE_ICON_SIZE)
+        val sizes = ModulePreferences.SHADE_ICON_SIZES
+        val stored = try {
+            Settings.Global.getInt(resolver, globalKey, ModulePreferences.DEFAULT_SHADE_ICON_SIZE)
+        } catch (_: Throwable) { ModulePreferences.DEFAULT_SHADE_ICON_SIZE }
+        return IconSizeSlider.Config(
+            title = moduleCtx.getString(R.string.pref_shade_icon_size),
+            labels = sizes.map {
+                if (it == ModulePreferences.DEFAULT_SHADE_ICON_SIZE) moduleCtx.getString(R.string.pref_icon_size_standard)
+                else "$it%"
+            },
+            index = sizes.indexOf(ModulePreferences.nearestShadeIconSize(stored))
+        ) { index ->
+            try {
+                Settings.Global.putInt(resolver, globalKey, sizes[index])
+            } catch (t: Throwable) {
+                XposedBridge.log("$TAG shade icon size: ${t.message}")
+            }
+        }
+    }
+
+    /**
+     * True for the module's own screens (main, shade, custom icons, custom icons of one app).
+     * Every new screen must be added here, or on 17 its first row ends up under the title.
+     */
     fun isModuleScreen(fragment: Any): Boolean =
-        customIconsAppPkg(fragment) != null || isCustomIconsScreen(fragment) || isInjectedSettingsScreen(fragment)
+        customIconsAppPkg(fragment) != null || isCustomIconsScreen(fragment) ||
+            isShadeScreen(fragment) || isInjectedSettingsScreen(fragment)
 
     private fun subScreenIntent(title: String, args: Bundle): Intent = Intent().apply {
         setClassName("com.android.settings", "com.android.settings.SubSettings")
@@ -480,12 +569,17 @@ object SettingsScreenBuilder {
         }
     }
 
-    private fun isCustomIconsScreen(fragment: Any): Boolean {
+    private fun isCustomIconsScreen(fragment: Any): Boolean = hasMarker(fragment, CUSTOM_ICONS_MARKER)
+
+    private fun isShadeScreen(fragment: Any): Boolean = hasMarker(fragment, SHADE_MARKER)
+
+    /** The marker put by [subScreenIntent]: firmwares pass it on in one of these three places. */
+    private fun hasMarker(fragment: Any, marker: String): Boolean {
         val args = try { XposedHelpers.callMethod(fragment, "getArguments") as? Bundle } catch (_: Throwable) { null }
-        if (args?.getBoolean(CUSTOM_ICONS_MARKER, false) == true) return true
-        if (args?.getBundle(":settings:show_fragment_args")?.getBoolean(CUSTOM_ICONS_MARKER, false) == true) return true
+        if (args?.getBoolean(marker, false) == true) return true
+        if (args?.getBundle(":settings:show_fragment_args")?.getBoolean(marker, false) == true) return true
         val activity = try { XposedHelpers.callMethod(fragment, "getActivity") as? android.app.Activity } catch (_: Throwable) { null }
-        return activity?.intent?.getBooleanExtra(CUSTOM_ICONS_MARKER, false) == true
+        return activity?.intent?.getBooleanExtra(marker, false) == true
     }
 
     private fun isInjectedSettingsScreen(fragment: Any): Boolean {
@@ -503,6 +597,11 @@ object SettingsScreenBuilder {
         return false
     }
 
+    /**
+     * Bottom padding clears the navigation bar. Top padding: on 16 the list needs a slight pull
+     * up, on 17 it must be left alone, or the first row slides under the title
+     * (see SettingsHook.hookListTopPadding).
+     */
     private fun applyListPadding(fragment: Any, context: Context) {
         try {
             val view = (try { XposedHelpers.callMethod(fragment, "getView") as? View } catch (_: Throwable) { null })
@@ -689,6 +788,7 @@ object SettingsScreenBuilder {
         ModulePreferences.KEY_ENABLE_MODULE to ModulePreferences.DEFAULT_ENABLE_MODULE,
         ModulePreferences.KEY_ENABLE_STATUS_BAR to ModulePreferences.DEFAULT_ENABLE_STATUS_BAR,
         ModulePreferences.KEY_ENABLE_SHADE to ModulePreferences.DEFAULT_ENABLE_SHADE,
+        ModulePreferences.KEY_SHADE_COLORED_ICONS to ModulePreferences.DEFAULT_SHADE_COLORED_ICONS,
         ModulePreferences.KEY_ENABLE_AOD to ModulePreferences.DEFAULT_ENABLE_AOD,
         ModulePreferences.KEY_ENABLE_NOTIFICATION_CATEGORY_ICONS to ModulePreferences.DEFAULT_ENABLE_NOTIFICATION_CATEGORY_ICONS,
         ModulePreferences.KEY_ENABLE_CUSTOM_ICONS to ModulePreferences.DEFAULT_ENABLE_CUSTOM_ICONS

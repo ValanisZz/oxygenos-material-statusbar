@@ -9,6 +9,15 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Module settings as seen by the hooked processes. Base values come from the prefs file, values
+ * from Settings.Global override them (Global is what the settings screen always manages to
+ * write; the file needs root).
+ *
+ * Getters are called on hot SystemUI paths: they only read a cached snapshot. Reading happens on
+ * [reloadExecutor], triggered by a ContentObserver on Settings.Global, so a change made in the
+ * settings screen applies without restarting SystemUI.
+ */
 object PreferenceUtils {
 
     const val MODULE_PKG = "ru.valanis.oneplus.statusbar.material"
@@ -29,6 +38,7 @@ object PreferenceUtils {
         ModulePreferences.KEY_ENABLE_MODULE,
         ModulePreferences.KEY_ENABLE_STATUS_BAR,
         ModulePreferences.KEY_ENABLE_SHADE,
+        ModulePreferences.KEY_SHADE_COLORED_ICONS,
         ModulePreferences.KEY_ENABLE_AOD,
         ModulePreferences.KEY_ENABLE_NOTIFICATION_CATEGORY_ICONS,
         ModulePreferences.KEY_ENABLE_CUSTOM_ICONS,
@@ -62,6 +72,41 @@ object PreferenceUtils {
     }
 
     private val boolRegex = Regex("""<boolean name="([^"]+)" value="([^"]+)"""")
+
+    // The only non-boolean setting: kept outside the boolean snapshot and stored in
+    // Settings.Global only
+    @Volatile
+    private var shadeIconSize = ModulePreferences.DEFAULT_SHADE_ICON_SIZE
+
+    /** Called on a background thread after [shadeIconScale] may have changed: size or a switch. */
+    @Volatile
+    var onShadeIconScaleChanged: (() -> Unit)? = null
+
+    /**
+     * Factor the shade icons are drawn with, 1 = untouched. Read on every icon draw. Depends on
+     * the shade master switch only: stock icons are resized too when colored icons are off.
+     */
+    fun shadeIconScale(): Float {
+        val size = shadeIconSize
+        return if (size == ModulePreferences.DEFAULT_SHADE_ICON_SIZE || !isShadeEnabled()) 1f else size / 100f
+    }
+
+    private fun loadShadeIconSize(resolver: ContentResolver) {
+        val stored = try {
+            Settings.Global.getInt(
+                resolver, globalKey(ModulePreferences.KEY_SHADE_ICON_SIZE),
+                ModulePreferences.DEFAULT_SHADE_ICON_SIZE
+            )
+        } catch (_: Throwable) { return }
+        val size = ModulePreferences.nearestShadeIconSize(stored)
+        if (size == shadeIconSize) return
+        shadeIconSize = size
+        notifyShadeIconScale()
+    }
+
+    private fun notifyShadeIconScale() {
+        try { onShadeIconScaleChanged?.invoke() } catch (_: Throwable) {}
+    }
 
     fun globalKey(prefKey: String): String = "$SETTINGS_GLOBAL_PREFIX$prefKey"
 
@@ -100,6 +145,13 @@ object PreferenceUtils {
                 object : android.database.ContentObserver(null) {
                     override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
                         if (uri != null && uri.lastPathSegment?.startsWith(SETTINGS_GLOBAL_PREFIX) != true) return
+                        if (uri?.lastPathSegment == globalKey(ModulePreferences.KEY_SHADE_ICON_SIZE)) {
+                            // Dragging the slider sends a burst of changes. reload() is throttled
+                            // and could miss the last one, so each change is queued on its own.
+                            // Icons are resized while drawing: no icon cache has to be dropped.
+                            reloadExecutor.execute { loadShadeIconSize(resolver) }
+                            return
+                        }
                         dirty = true
                         lastReloadMs.set(0L)
                         // Per-app / per-category keys are read live: memoized icons are stale now
@@ -122,7 +174,7 @@ object PreferenceUtils {
 
     private fun doReload() {
         val resolver = systemResolver()
-        resolver?.let { observe(it) }
+        resolver?.let { observe(it); loadShadeIconSize(it) }
         // Cleared before the read: a change notified during it marks the prefs dirty again
         dirty = false
         /**
@@ -164,6 +216,7 @@ object PreferenceUtils {
             if (merged != cached) {
                 cached = merged
                 IconUtils.configGeneration.incrementAndGet()
+                notifyShadeIconScale()
             }
         } else {
             tryLoadFromSettingsGlobalOnly()
@@ -262,9 +315,16 @@ object PreferenceUtils {
         ModulePreferences.DEFAULT_ENABLE_STATUS_BAR
     )
 
+    /** Shade master switch. For replacing icons check [isShadeColoredIconsEnabled] instead. */
     fun isShadeEnabled(): Boolean = isModuleEnabled() && prefBoolean(
         ModulePreferences.KEY_ENABLE_SHADE,
         ModulePreferences.DEFAULT_ENABLE_SHADE
+    )
+
+    /** Whether shade icons are replaced with colored app icons. */
+    fun isShadeColoredIconsEnabled(): Boolean = isShadeEnabled() && prefBoolean(
+        ModulePreferences.KEY_SHADE_COLORED_ICONS,
+        ModulePreferences.DEFAULT_SHADE_COLORED_ICONS
     )
 
     fun isAodEnabled(): Boolean = isModuleEnabled() && prefBoolean(

@@ -29,6 +29,11 @@ import kotlin.math.max
  * Must not run on app-level notification screens (same toggle labels, different fragment).
  * Inserts one [Preference] at the **end of the same PreferenceCategory** that contains
  * "Allow notifications" / "Silent mode" so COUI section styling is not split.
+ *
+ * The hard part is telling a category page from an app page: firmwares use different fragments,
+ * and Oplus fills in the channel only after onResume. So the package and channel id are searched
+ * in the fragment's fields, arguments and the activity's intent, and the attempt is repeated
+ * for a few seconds. [maybeInject] is called many times per page and must stay repeatable.
  */
 @SuppressLint("PrivateApi")
 object ChannelNotificationIconInjector {
@@ -543,6 +548,10 @@ object ChannelNotificationIconInjector {
         return false
     }
 
+    /**
+     * Builds the section: a switch, the main icon, optional shade and AOD icons. Every change is
+     * saved at once to the module's own storage (ChannelIconJsonWriter), which notifies SystemUI.
+     */
     private fun injectInternal(fragment: Any, pkg: String, channelId: String) {
         val context = try { XposedHelpers.callMethod(fragment, "getContext") as? Context } catch (_: Throwable) { null } ?: return
         val classLoader = fragment.javaClass.classLoader ?: return

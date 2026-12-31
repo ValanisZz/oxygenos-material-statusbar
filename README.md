@@ -54,7 +54,9 @@ Open **Settings -> Material icons** (right below *Notifications & quick settings
 |---|---|---|
 | Enable SystemUI injection | On | Master switch for the whole module |
 | Status Bar | On | Monochrome icons in the status bar |
-| Notification Shade | On | Colored app icons in the shade |
+| Notification Shade -> Enable injection | On | Lets the module change icons in the shade. When off, the two options below are unavailable |
+| Notification Shade -> Colored icons | On | Colored app icons in the shade instead of the stock ones |
+| Notification Shade -> Shade icon size | Standard | Size of the shade icons, colored or stock, from 50% to 130% in steps of 5%. Applies immediately |
 | Always on Display | On | Monochrome icons on AOD |
 | Custom icons for notification categories | Off | Adds an icon picker to every app's notification category screen |
 | Custom icons for system apps | On | Built-in Material icons, with per-app and per-category switches |
